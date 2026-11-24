@@ -10,7 +10,7 @@ module Main where
 
 import Circuit.Axioma.Test (approx, check)
 import Circuit.Category (K (..), id, (.))
-import Circuit.Machine (Body (..), MooreP)
+import Circuit.Machine (Moore (Moore), MooreP)
 import Circuit.Poly (Mono, monoIn)
 import Circuit.Prob
   ( Prob (..),
@@ -27,7 +27,6 @@ import Circuit.Prob
     traceE,
     traceEN,
   )
-import Circuit.Tensor (Const (..))
 import Control.Monad (replicateM_)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (foldl', replicate)
@@ -112,7 +111,7 @@ expectSystem ::
 expectSystem states sys is q s0 =
   foldl' sAdd sZero [q s `sMul` distFinal s | s <- states]
   where
-    Body _ commitLeg _ = sys
+    Moore _ commitLeg _ = sys
     distFinal = foldl' step initDist is
     initDist s = if s == s0 then sOne else sZero
     step dist i s' =
@@ -132,7 +131,7 @@ data S3 = S0 | S1 | S2
 -- From each state, stay with probability 0.5 and move to the next state
 -- (cyclically) with probability 0.5.
 chain3Prob :: MooreP (,) S3 (Prob (->) Double) (Mono () ())
-chain3Prob = Body initLeg commitLeg emitLeg
+chain3Prob = Moore initLeg commitLeg emitLeg
   where
     initLeg = fromWeighted [(S0, sOne), (S1, sOne), (S2, sOne)] . discardP
     commitLeg = Prob $ \k (x, (s, _)) ->
@@ -141,14 +140,14 @@ chain3Prob = Body initLeg commitLeg emitLeg
             S1 -> [(S1, 0.5), (S2, 0.5)]
             S2 -> [(S2, 0.5), (S0, 0.5)]
        in foldl' (+) 0 [p * k (x, s') | (s', p) <- next]
-    emitLeg = embed (const (Const ((), ())))
+    emitLeg = embed (const (((), ())))
 
 -- | Tropical semantics: the same graph with transition costs.
 --
 -- Staying costs 1, moving costs 2. The cheapest n-step path to a state is the
 -- Viterbi value.
 chain3Tropical :: MooreP (,) S3 (Prob (->) Tropical) (Mono () ())
-chain3Tropical = Body initLeg commitLeg emitLeg
+chain3Tropical = Moore initLeg commitLeg emitLeg
   where
     initLeg = fromWeighted [(S0, sOne), (S1, sOne), (S2, sOne)] . discardP
     commitLeg = Prob $ \k (x, (s, _)) ->
@@ -157,7 +156,7 @@ chain3Tropical = Body initLeg commitLeg emitLeg
             S1 -> [(S1, Tropical 1), (S2, Tropical 2)]
             S2 -> [(S2, Tropical 1), (S0, Tropical 2)]
        in foldl' sAdd sZero [c `sMul` k (x, s') | (s', c) <- next]
-    emitLeg = embed (const (Const ((), ())))
+    emitLeg = embed (const (((), ())))
 
 -- | Exact occupancy probabilities for the 3-state chain after @n@ steps,
 -- starting from @S0@.
@@ -206,7 +205,7 @@ nextS S2 = S0
 -- @expectSystem@ with @r = Bool@ answers "is there a path from @s0@ to a state
 -- satisfying @q@ in exactly @n@ steps?"
 chain3Bool :: MooreP (,) S3 (Prob (->) Bool) (Mono () ())
-chain3Bool = Body initLeg commitLeg emitLeg
+chain3Bool = Moore initLeg commitLeg emitLeg
   where
     initLeg = fromWeighted [(S0, sOne), (S1, sOne), (S2, sOne)] . discardP
     commitLeg = Prob $ \k (x, (s, _)) ->
@@ -215,7 +214,7 @@ chain3Bool = Body initLeg commitLeg emitLeg
             S1 -> [S1, S2]
             S2 -> [S2, S0]
        in foldl' sAdd sZero [k (x, s') | s' <- next]
-    emitLeg = embed (const (Const ((), ())))
+    emitLeg = embed (const (((), ())))
 
 -- | States reachable from @S0@ in exactly @n@ steps under the Boolean
 -- transition relation.
@@ -260,7 +259,7 @@ sampleDouble ref = do
 -- | Monte Carlo version of the three-state chain: sample a successor rather
 -- than enumerating the expectation.
 chain3IO :: IORef RNG -> MooreP (,) S3 (Prob (K IO) Double) (Mono () ())
-chain3IO ref = Body initLeg commitLeg emitLeg
+chain3IO ref = Moore initLeg commitLeg emitLeg
   where
     initLeg = Prob $ \k -> K $ \(x, _) -> do
       rs <- traverse (\s' -> runK k (x, s')) [S0, S1, S2]
@@ -269,7 +268,7 @@ chain3IO ref = Body initLeg commitLeg emitLeg
       u <- sampleDouble ref
       let s' = if u < 0.5 then s else nextS s
       runK k (x, s')
-    emitLeg = Prob $ \k -> K $ \(x, _) -> runK k (x, Const ((), ()))
+    emitLeg = Prob $ \k -> K $ \(x, _) -> runK k (x, ((), ()))
 
 -- | Run one @K IO@ trajectory for @n@ steps, returning the final state.
 --
@@ -279,7 +278,7 @@ chain3IO ref = Body initLeg commitLeg emitLeg
 runTrajectoryIO :: MooreP (,) S3 (Prob (K IO) Double) (Mono () ()) -> Int -> S3 -> IO S3
 runTrajectoryIO sys = go
   where
-    Body _ commitLeg _ = sys
+    Moore _ commitLeg _ = sys
     go 0 s = pure s
     go m s = step s >>= go (m - 1)
     step s = do
