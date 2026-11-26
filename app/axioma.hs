@@ -10,7 +10,7 @@ module Main where
 
 import Circuit.Axioma.Test (approx, check)
 import Circuit.Category (K (..), id, (.))
-import Circuit.Machine (Moore (Moore), MooreP)
+import Circuit.Channel (Channel (..), MooreP)
 import Circuit.Poly (Mono, monoIn)
 import Circuit.Prob
   ( Prob (..),
@@ -84,11 +84,8 @@ reach target = runProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 -- The stochastic Moore machine, stepped by expectation. The scalar @r@ selects
 -- the semantics: @Double@ for probability, @Tropical@ for min-plus / Viterbi.
 --
--- The old @Machine@ carried no seed — the runners seeded a point mass at the
--- caller's @s0@. The 'Body' spelling must name an 'init' leg, so each chain
--- seeds with the unnormalised uniform over 'S3' — the counting measure,
--- "start anywhere" — while the runners still destructure the body and seed
--- externally.
+-- The runners seed a point mass at the caller's @s0@; the recurrent Channel
+-- carries only commit and emit legs.
 -- ---------------------------------------------------------------------------
 
 -- | Run a finite-state stochastic Moore machine by expectation.
@@ -111,7 +108,7 @@ expectSystem ::
 expectSystem states sys is q s0 =
   foldl' sAdd sZero [q s `sMul` distFinal s | s <- states]
   where
-    Moore _ commitLeg _ = sys
+    Channel commitLeg _ = sys
     distFinal = foldl' step initDist is
     initDist s = if s == s0 then sOne else sZero
     step dist i s' =
@@ -131,32 +128,30 @@ data S3 = S0 | S1 | S2
 -- From each state, stay with probability 0.5 and move to the next state
 -- (cyclically) with probability 0.5.
 chain3Prob :: MooreP (,) S3 (Prob (->) Double) (Mono () ())
-chain3Prob = Moore initLeg commitLeg emitLeg
+chain3Prob = Channel commitLeg emitLeg
   where
-    initLeg = fromWeighted [(S0, sOne), (S1, sOne), (S2, sOne)] . discardP
     commitLeg = Prob $ \k (x, (s, _)) ->
       let next = case s of
             S0 -> [(S0, 0.5), (S1, 0.5)]
             S1 -> [(S1, 0.5), (S2, 0.5)]
             S2 -> [(S2, 0.5), (S0, 0.5)]
        in foldl' (+) 0 [p * k (x, s') | (s', p) <- next]
-    emitLeg = embed (const (((), ())))
+    emitLeg = embed (const ((), ((), ())))
 
 -- | Tropical semantics: the same graph with transition costs.
 --
 -- Staying costs 1, moving costs 2. The cheapest n-step path to a state is the
 -- Viterbi value.
 chain3Tropical :: MooreP (,) S3 (Prob (->) Tropical) (Mono () ())
-chain3Tropical = Moore initLeg commitLeg emitLeg
+chain3Tropical = Channel commitLeg emitLeg
   where
-    initLeg = fromWeighted [(S0, sOne), (S1, sOne), (S2, sOne)] . discardP
     commitLeg = Prob $ \k (x, (s, _)) ->
       let next = case s of
             S0 -> [(S0, Tropical 1), (S1, Tropical 2)]
             S1 -> [(S1, Tropical 1), (S2, Tropical 2)]
             S2 -> [(S2, Tropical 1), (S0, Tropical 2)]
        in foldl' sAdd sZero [c `sMul` k (x, s') | (s', c) <- next]
-    emitLeg = embed (const (((), ())))
+    emitLeg = embed (const ((), ((), ())))
 
 -- | Exact occupancy probabilities for the 3-state chain after @n@ steps,
 -- starting from @S0@.
@@ -205,16 +200,15 @@ nextS S2 = S0
 -- @expectSystem@ with @r = Bool@ answers "is there a path from @s0@ to a state
 -- satisfying @q@ in exactly @n@ steps?"
 chain3Bool :: MooreP (,) S3 (Prob (->) Bool) (Mono () ())
-chain3Bool = Moore initLeg commitLeg emitLeg
+chain3Bool = Channel commitLeg emitLeg
   where
-    initLeg = fromWeighted [(S0, sOne), (S1, sOne), (S2, sOne)] . discardP
     commitLeg = Prob $ \k (x, (s, _)) ->
       let next = case s of
             S0 -> [S0, S1]
             S1 -> [S1, S2]
             S2 -> [S2, S0]
        in foldl' sAdd sZero [k (x, s') | s' <- next]
-    emitLeg = embed (const (((), ())))
+    emitLeg = embed (const ((), ((), ())))
 
 -- | States reachable from @S0@ in exactly @n@ steps under the Boolean
 -- transition relation.
@@ -259,16 +253,13 @@ sampleDouble ref = do
 -- | Monte Carlo version of the three-state chain: sample a successor rather
 -- than enumerating the expectation.
 chain3IO :: IORef RNG -> MooreP (,) S3 (Prob (K IO) Double) (Mono () ())
-chain3IO ref = Moore initLeg commitLeg emitLeg
+chain3IO ref = Channel commitLeg emitLeg
   where
-    initLeg = Prob $ \k -> K $ \(x, _) -> do
-      rs <- traverse (\s' -> runK k (x, s')) [S0, S1, S2]
-      pure (foldl' (+) 0 rs)
     commitLeg = Prob $ \k -> K $ \(x, (s, _)) -> do
       u <- sampleDouble ref
       let s' = if u < 0.5 then s else nextS s
       runK k (x, s')
-    emitLeg = Prob $ \k -> K $ \(x, _) -> runK k (x, ((), ()))
+    emitLeg = Prob $ \k -> K $ \(x, _) -> runK k (x, ((), ((), ())))
 
 -- | Run one @K IO@ trajectory for @n@ steps, returning the final state.
 --
@@ -278,7 +269,7 @@ chain3IO ref = Moore initLeg commitLeg emitLeg
 runTrajectoryIO :: MooreP (,) S3 (Prob (K IO) Double) (Mono () ()) -> Int -> S3 -> IO S3
 runTrajectoryIO sys = go
   where
-    Moore _ commitLeg _ = sys
+    Channel commitLeg _ = sys
     go 0 s = pure s
     go m s = step s >>= go (m - 1)
     step s = do
