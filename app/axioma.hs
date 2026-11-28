@@ -10,8 +10,8 @@ module Main where
 
 import Circuit.Axioma.Test (approx, check)
 import Circuit.Category (K (..), id, (.))
-import Circuit.Channel (Channel (..), MooreP)
-import Circuit.Poly (Mono, monoIn)
+import Circuit.Channel (Channel (..))
+import Circuit.Poly (Mono, MooreP, monoIn)
 import Circuit.Prob
   ( Prob (..),
     Semiring (..),
