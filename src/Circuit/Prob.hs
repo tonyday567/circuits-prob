@@ -4,38 +4,52 @@
 {-# LANGUAGE UndecidableInstances #-}
 {-# OPTIONS_GHC -Wno-redundant-constraints #-}
 
--- | Probability as a double-dual continuation category.
+-- | Probability as a quantified channel-preserving 'Step' over CPS.
 --
--- A morphism @Prob arr r a b@ is an expectation transformer: it turns a
--- continuation @arr (x, b) r@ (a "test" on the output) into a continuation
--- @arr (x, a) r@ (a test on the input).  The rank-2 quantification over @x@
--- is the cost of arrow-polymorphism — the same move used by 'Circuit.Equip'.
+-- A morphism @Prob m r a b@ is an expectation transformer. Its quantified
+-- channel @ch@ is the residual used by strength and parallel composition; its
+-- fixed scalar @r@ remains the result type of the local continuation monad
+-- 'CPS'. Pure transformers use @m = Identity@ and effectful transformers use
+-- their sampling or inference monad directly.
 --
--- This is the categorical substrate for probability, conditioning, and
--- verification: choosing the dualizing object @r@ picks the semantics.
+-- The representation is extensionally equivalent to the former double-dual
+-- surface at every channel. 'pureToProb' / 'probToPure' and 'kleisliToProb' /
+-- 'probToKleisli' are the explicit old/new maps. No naturality assumption is
+-- needed for those round trips.
 --
--- * @r = Log Double@ over @(->)@ gives expectation transformers / measures.
--- * @r = Bool@ over @(->)@ gives Dijkstra's weakest-precondition semantics.
--- * @r = Min Double@ (tropical) gives Bellman / Viterbi / MAP semantics.
---
--- This module currently provides structural instances for the function arrow
--- @(->)@.  Effectful variants (e.g. @Kleisli m@) follow the same pattern but
--- need scalar-lifting plumbing; the function case is where the design is
--- easiest to validate.
---
--- The tensor action on @Prob@ is /premonoidal/ in general: two valid nestings
--- ('parFG' and 'parGF') agree only on the linear (commutative) fragment.  We
--- therefore do not provide a canonical 'Circuit.Tensor.Tensor' instance; use
--- the explicit nesting you mean.
+-- The tensor action on @Prob@ is /premonoidal/ in general: 'parFG' and 'parGF'
+-- are distinct nestings and agree only on the linear (commutative) fragment.
+-- There is deliberately no canonical 'Circuit.Tensor.Tensor' instance.
 module Circuit.Prob
-  ( -- * Double-dual probability arrow
+  ( -- * Local continuation monad
+    CPS (..),
+    liftCPS,
+
+    -- * Quantified-Step probability arrow
     Prob (..),
+    PureProb,
+    PureTransformer,
+    KleisliTransformer,
+
+    -- * Exact old/new representation maps
+    pureToProb,
+    probToPure,
+    kleisliToProb,
+    probToKleisli,
+
+    -- * Eliminators
+    probCPS,
+    runProb,
+    runPureProb,
+    runProbK,
 
     -- * Primitive constructors
     embed,
+    fromKernel,
     fromWeighted,
     score,
     mass,
+    massK,
 
     -- * Cartesian copy/discard (deterministic)
     copyP,
@@ -59,10 +73,11 @@ module Circuit.Prob
   )
 where
 
-import Circuit.Category (Category (..))
+import Circuit.Category (Category (..), K (..))
+import Circuit.Channel (Step (..))
 import Circuit.Tensor (Unit, Unital (..))
 import Circuit.Traced (Assoc (..), OuterSwap (..), Strength (..), Trace (..))
-import Data.Bifunctor (second)
+import Data.Functor.Identity (Identity (..))
 import Prelude hiding (id, (.))
 import Prelude qualified
 
@@ -108,130 +123,190 @@ instance Semiring Bool where
   sZero = False
   sOne = True
 
--- | Double-dual embedding of @arr@ with respect to dualizing object @r@.
+-- | The continuation monad with fixed scalar @r@ over @m@.
 --
--- A value @Prob arr r a b@ reads an output-continuation @arr (x, b) r@ and
--- produces an input-continuation @arr (x, a) r@.  Composition is continuation
--- composition (contravariant in the middle type).
-newtype Prob arr r a b = Prob
-  { runProb :: forall x. arr (x, b) r -> arr (x, a) r
+-- This is the local equivalent of @ContT r m@. Its instances need no
+-- structure on @m@; 'liftCPS' is where the underlying monad is required.
+newtype CPS m r a = CPS
+  { runCPS :: (a -> m r) -> m r
   }
 
--- ---------------------------------------------------------------------------
--- Category
--- ---------------------------------------------------------------------------
+instance Functor (CPS m r) where
+  fmap f (CPS c) = CPS $ \k -> c (k . f)
 
--- | Identity and composition are arrow-polymorphic: they only manipulate the
--- continuation function, never the base arrow.  This is why 'Category' costs
--- nothing from @arr@.
-instance (Category arr) => Category (Prob arr r) where
-  id :: Prob arr r a a
-  id = Prob Prelude.id
+instance Applicative (CPS m r) where
+  pure a = CPS ($ a)
+  CPS cf <*> CPS ca = CPS $ \k -> cf (\f -> ca (k . f))
+
+instance Monad (CPS m r) where
+  CPS c >>= f = CPS $ \k -> c (\a -> runCPS (f a) k)
+
+-- | Lift an underlying effect into 'CPS'.
+liftCPS :: (Monad m) => m a -> CPS m r a
+liftCPS ma = CPS $ \k -> ma >>= k
+
+-- | A probability morphism is one channel-preserving 'Step' at every residual
+-- channel @ch@, over Kleisli arrows into 'CPS'.
+--
+-- At each @ch@, uncurrying gives the former representation:
+--
+-- > (ch,a) -> (((ch,b) -> m r) -> m r)
+-- >   ≅ (((ch,b) -> m r) -> (ch,a) -> m r)
+--
+-- Thus @ch@ is not machine state and @r@ is not dropped by the encoding.
+newtype Prob m r a b = Prob
+  { probStep :: forall ch. Step (,) (,) ch ch (K (CPS m r)) a b
+  }
+
+-- | Pure probability morphisms.
+type PureProb r a b = Prob Identity r a b
+
+-- | The former pure double-dual surface.
+type PureTransformer r a b = forall ch. ((ch, b) -> r) -> (ch, a) -> r
+
+-- | The former effectful double-dual surface.
+type KleisliTransformer m r a b = forall ch. K m (ch, b) r -> K m (ch, a) r
+
+-- | Embed a former pure transformer. The channel is preserved literally.
+pureToProb :: PureTransformer r a b -> PureProb r a b
+pureToProb f = probCPS $ \(ch, a) -> CPS $ \k ->
+  Identity (f (runIdentity . k) (ch, a))
+{-# INLINE pureToProb #-}
+
+-- | Extract a pure transformer at every channel.
+probToPure :: PureProb r a b -> PureTransformer r a b
+probToPure p k (ch, a) = runIdentity (runProb p (Identity . k) (ch, a))
+{-# INLINE probToPure #-}
+
+-- | Embed a former Kleisli transformer. The channel is preserved literally.
+kleisliToProb :: KleisliTransformer m r a b -> Prob m r a b
+kleisliToProb f = probCPS $ \ca -> CPS $ \k -> runK (f (K k)) ca
+{-# INLINE kleisliToProb #-}
+
+-- | Extract a Kleisli transformer at every channel.
+probToKleisli :: Prob m r a b -> KleisliTransformer m r a b
+probToKleisli p (K k) = K (runProb p k)
+{-# INLINE probToKleisli #-}
+
+-- | Construct a probability morphism directly from its quantified CPS step.
+probCPS :: (forall ch. (ch, a) -> CPS m r (ch, b)) -> Prob m r a b
+probCPS f = Prob (Step (K f))
+{-# INLINE probCPS #-}
+
+-- | Apply a probability morphism to a raw continuation at any channel.
+runProb :: Prob m r a b -> ((ch, b) -> m r) -> (ch, a) -> m r
+runProb p k ca = runCPS (runK (step (probStep p)) ca) k
+{-# INLINE runProb #-}
+
+-- | Apply a pure probability morphism to a plain continuation.
+runPureProb :: PureProb r a b -> ((ch, b) -> r) -> (ch, a) -> r
+runPureProb p k ca = runIdentity (runProb p (Identity . k) ca)
+{-# INLINE runPureProb #-}
+
+-- | Apply an effectful probability morphism to a Kleisli continuation.
+runProbK :: Prob m r a b -> K m (ch, b) r -> K m (ch, a) r
+runProbK p (K k) = K (runProb p k)
+{-# INLINE runProbK #-}
+
+-- | Run the quantified step at one channel.
+runStepCPS :: Prob m r a b -> (ch, a) -> CPS m r (ch, b)
+runStepCPS p = runK (step (probStep p))
+{-# INLINE runStepCPS #-}
+
+-- | Identity and composition are Step composition in the CPS-lifted base.
+instance Category (Prob m r) where
+  id = Prob (Step id)
   {-# INLINE id #-}
 
-  (.) ::
-    Prob arr r b c ->
-    Prob arr r a b ->
-    Prob arr r a c
-  Prob f . Prob g = Prob $ \k -> g (f k)
+  Prob f . Prob g = Prob (f . g)
   {-# INLINE (.) #-}
 
--- ---------------------------------------------------------------------------
--- Primitives (function arrow)
--- ---------------------------------------------------------------------------
-
--- | Embed a deterministic function as a probability morphism.
+-- | Embed a deterministic function.
 --
--- The continuation is applied to the transformed output, with the context
--- wire carried along unchanged.
-embed :: (a -> b) -> Prob (->) r a b
-embed h = Prob $ \k -> k . second h
+-- >>> runPureProb (embed (+1)) snd (False, 41 :: Int)
+-- 42
+embed :: (a -> b) -> Prob m r a b
+embed h = probCPS $ \(ch, a) -> pure (ch, h a)
 {-# INLINE embed #-}
 
+-- | Build a finite weighted kernel. Continuations are evaluated left to right
+-- in @m@ and their weighted results are combined with the scalar operations.
+fromKernel :: (Monad m, Semiring r) => (a -> [(b, r)]) -> Prob m r a b
+fromKernel f = probCPS $ \(ch, a) -> CPS $ \k -> do
+  rs <- traverse (\(b, w) -> fmap (sMul w) (k (ch, b))) (f a)
+  pure (foldr sAdd sZero rs)
+{-# INLINE fromKernel #-}
+
 -- | Build a probability morphism from a finite weighted table.
---
--- This is the bridge to 'Circuit.Parser.Weighted' and the entry point for
--- genuine measures in the linear fragment: every entry contributes linearly
--- to the expectation.
-fromWeighted :: (Semiring r) => [(b, r)] -> Prob (->) r () b
-fromWeighted xs = Prob $ \k (x, ()) -> foldr sAdd sZero [sMul w (k (x, b)) | (b, w) <- xs]
+fromWeighted :: (Monad m, Semiring r) => [(b, r)] -> Prob m r () b
+fromWeighted = fromKernel . const
 {-# INLINE fromWeighted #-}
 
 -- | Scale the result of a continuation.
 --
--- With endomorphisms @r -> r@ this is a /modality/, not necessarily a scalar
--- multiplication.  The definitional law is the anti-homomorphism
--- @score w . score v = score (v . w)@; commutativity holds only when the
--- endos commute.  For the probabilistic sub-case @score (w *)@, the usual
--- multiplicative law is recovered.
-score :: (r -> r) -> Prob (->) r a a
-score scale = Prob $ \k (x, a) -> scale (k (x, a))
+-- The anti-homomorphism @score w . score v = score (v . w)@ is preserved.
+score :: (Functor m) => (r -> r) -> Prob m r a a
+score scale = probCPS $ \(ch, a) -> CPS $ \k -> fmap scale (k (ch, a))
 {-# INLINE score #-}
 
--- | Compute the total mass of an unnormalised morphism against the unit
--- continuation.
-mass :: (Semiring r) => Prob (->) r a b -> a -> r
-mass (Prob f) a = f (const sOne) ((), a)
+-- | Compute total pure mass against the unit continuation.
+--
+-- >>> let coin = fromWeighted [(True, 0.25), (False, 0.75)] :: PureProb Double () Bool
+-- >>> mass coin ()
+-- 1.0
+mass :: (Semiring r) => PureProb r a b -> a -> r
+mass p a = runPureProb p (const sOne) ((), a)
 {-# INLINE mass #-}
 
--- | Deterministic copy.  Naturality of this morphism characterises the
--- deterministic fragment: @copyP . embed h == parFG (embed h) (embed h) . copyP@.
-copyP :: Prob (->) r a (a, a)
+-- | Compute total effectful mass against a supplied unit continuation.
+massK :: (Monad m) => r -> Prob m r a b -> a -> m r
+massK one p a = runProb p (const (pure one)) ((), a)
+{-# INLINE massK #-}
+
+-- | Deterministic copy.
+copyP :: Prob m r a (a, a)
 copyP = embed (\a -> (a, a))
 {-# INLINE copyP #-}
 
--- | Deterministic discard.  On the mass-1 fragment @f . discardP == discardP@;
--- unnormalised morphisms fail this equation.
-discardP :: Prob (->) r a ()
+-- | Deterministic discard.
+discardP :: Prob m r a ()
 discardP = embed (const ())
 {-# INLINE discardP #-}
 
--- | Binary choice combined by a scalar operation.  This one combinator covers
--- several rows of the instance table:
---
--- * @choiceBy (||)@ — angelic / reachability (Bool).
--- * @choiceBy (&&)@ — demonic / refutation (Bool).
--- * @choiceBy (+)@  — sum of weighted alternatives (Num r).
--- * @choiceBy min@  — tropical / Viterbi choice (Ord r).
-choiceBy :: (r -> r -> r) -> Prob (->) r a b -> Prob (->) r a b -> Prob (->) r a b
-choiceBy (<+>) (Prob f) (Prob g) = Prob $ \k p -> f k p <+> g k p
+-- | Binary choice combined by a scalar operation. Effectful choices evaluate
+-- the left computation and then the right computation.
+choiceBy :: (Monad m) => (r -> r -> r) -> Prob m r a b -> Prob m r a b -> Prob m r a b
+choiceBy combine p q = probCPS $ \ca -> CPS $ \k -> do
+  x <- runCPS (runStepCPS p ca) k
+  y <- runCPS (runStepCPS q ca) k
+  pure (combine x y)
 {-# INLINE choiceBy #-}
 
--- | Angelic choice for @r = Bool@ (weakest-precondition / reachability
--- semantics).  Succeeds if either branch can; short-circuiting of @(||)@
--- gives the trace on this scalar for free.
-orP :: Prob (->) Bool a b -> Prob (->) Bool a b -> Prob (->) Bool a b
+-- | Angelic choice for @r = Bool@.
+orP :: (Monad m) => Prob m Bool a b -> Prob m Bool a b -> Prob m Bool a b
 orP = choiceBy (||)
 {-# INLINE orP #-}
 
--- ---------------------------------------------------------------------------
--- Structural instances (cartesian tensor, function arrow)
--- ---------------------------------------------------------------------------
-
--- | The cartesian structural morphisms are deterministic, so they are just
--- 'embed's of the base-arrow associators and braiding.  'strength' is the
--- non-trivial one: it instantiates the rank-2 context @x@ at @(x, s)@,
--- which is exactly why the universally quantified context is the honest cost
--- of the tensor.
-instance Assoc (,) (Prob (->) r) where
+-- | Deterministic cartesian structural morphisms.
+instance Assoc (,) (Prob m r) where
   assoc = embed assoc
   {-# INLINE assoc #-}
-
   assoc' = embed assoc'
   {-# INLINE assoc' #-}
 
-instance OuterSwap (,) (Prob (->) r) where
+instance OuterSwap (,) (Prob m r) where
   outerSwap = embed outerSwap
   {-# INLINE outerSwap #-}
 
-instance Strength (,) (Prob (->) r) where
-  strength (Prob f) = Prob $ \k -> f (k . assoc) . assoc'
+-- | Cartesian strength instantiates the residual channel at @(ch,s)@.
+instance Strength (,) (Prob m r) where
+  strength p = probCPS $ \(ch, (s, a)) -> CPS $ \k ->
+    runProb p (\((ch', s'), b) -> k (ch', (s', b))) ((ch, s), a)
   {-# INLINE strength #-}
 
--- | The cartesian unitors are deterministic, so they embed cleanly.  This is
--- why the 'Unital'/'Tensor' split matters: @Prob (->) r@ is premonoidal and
--- refuses a canonical 'Tensor' instance, but it still has honest unitors.
-instance Unital (,) (Prob (->) r) where
+-- | Deterministic unitors remain available despite the refusal of a canonical
+-- premonoidal tensor.
+instance Unital (,) (Prob m r) where
   unitl = embed unitl
   {-# INLINE unitl #-}
   unitl' = embed unitl'
@@ -241,78 +316,80 @@ instance Unital (,) (Prob (->) r) where
   unitr' = embed unitr'
   {-# INLINE unitr' #-}
 
--- ---------------------------------------------------------------------------
--- Parallel nestings (Fubini on the linear fragment)
--- ---------------------------------------------------------------------------
+-- | Deterministic cocartesian structural morphisms.
+instance Assoc Either (Prob m r) where
+  assoc = embed assoc
+  {-# INLINE assoc #-}
+  assoc' = embed assoc'
+  {-# INLINE assoc' #-}
 
--- | Parallel composition: @g@ runs at context @(x, b)@, @f@ runs at context
--- @(x, c)@.  This is one of two lawful nestings; it agrees with 'parGF' on
--- the linear/commutative fragment.
-parFG ::
-  Prob (->) r a b ->
-  Prob (->) r c d ->
-  Prob (->) r (a, c) (b, d)
-parFG (Prob f) (Prob g) = Prob $ \k ->
-  let kg ((ctx, b), d) = k (ctx, (b, d))
-      gc = g kg
-      kf ((ctx, c), b) = gc ((ctx, b), c)
-      fa = f kf
-   in \(ctx, (a, c)) -> fa ((ctx, c), a)
+instance OuterSwap Either (Prob m r) where
+  outerSwap = embed outerSwap
+  {-# INLINE outerSwap #-}
+
+-- | Either strength leaves the residual alternative untouched and transforms
+-- the payload alternative.
+instance Strength Either (Prob m r) where
+  strength p = probCPS $ \(ch, e) -> CPS $ \k -> case e of
+    Left a -> k (ch, Left a)
+    Right b -> runProb p (\(ch', c) -> k (ch', Right c)) (ch, b)
+  {-# INLINE strength #-}
+
+instance Unital Either (Prob m r) where
+  unitl = embed unitl
+  {-# INLINE unitl #-}
+  unitl' = embed unitl'
+  {-# INLINE unitl' #-}
+  unitr = embed unitr
+  {-# INLINE unitr #-}
+  unitr' = embed unitr'
+  {-# INLINE unitr' #-}
+
+-- | Parallel composition with @f@ then @g@ in operational order. The extended
+-- channels preserve the former nesting exactly, including non-unit contexts.
+parFG :: Prob m r a b -> Prob m r c d -> Prob m r (a, c) (b, d)
+parFG f g = probCPS $ \(ctx, (a, c)) -> CPS $ \k ->
+  runProb
+    f
+    ( \((ctx', c'), b) ->
+        runProb
+          g
+          (\((ctx'', b'), d) -> k (ctx'', (b', d)))
+          ((ctx', b), c')
+    )
+    ((ctx, c), a)
 {-# INLINE parFG #-}
 
--- | Parallel composition: @f@ runs at context @(x, d)@, @g@ runs at context
--- @(x, a)@.  The other nesting; agrees with 'parFG' on the linear fragment.
-parGF ::
-  Prob (->) r a b ->
-  Prob (->) r c d ->
-  Prob (->) r (a, c) (b, d)
-parGF (Prob f) (Prob g) = Prob $ \k ->
-  let kf ((ctx, d), b) = k (ctx, (b, d))
-      fa = f kf
-      kg ((ctx, a), d) = fa ((ctx, d), a)
-      gb = g kg
-   in \(ctx, (a, c)) -> gb ((ctx, a), c)
+-- | The other premonoidal nesting, with @g@ then @f@ in operational order.
+parGF :: Prob m r a b -> Prob m r c d -> Prob m r (a, c) (b, d)
+parGF f g = probCPS $ \(ctx, (a, c)) -> CPS $ \k ->
+  runProb
+    g
+    ( \((ctx', a'), d) ->
+        runProb
+          f
+          (\((ctx'', d'), b) -> k (ctx'', (b, d')))
+          ((ctx', d), a')
+    )
+    ((ctx, a), c)
 {-# INLINE parGF #-}
 
--- ---------------------------------------------------------------------------
--- Traced Either (explicit, not a canonical instance)
--- ---------------------------------------------------------------------------
-
--- | Least-fixpoint trace over the 'Either' tensor.
---
--- This is the denotationally correct definition: @Right@ values feed back into
--- the body, @Left@ values escape.  For genuinely cyclic bodies and strict
--- numeric scalars (e.g. @r = Double@) it diverges — the geometric series
--- exists but strict @(+)@ never reaches it.  Use 'traceEN' for a computable
--- approximation, or switch to a scalar whose lattice structure supplies the
--- fixpoint (e.g. @r = Bool@, where @(||)@ short-circuits) or to an effectful
--- base arrow where sampling terminates almost surely.
---
--- We do not provide a @Traced Either (Prob (->) r)@ instance because the
--- canonical trace is only available on a fragment; 'traceE' and 'traceEN' are
--- exported as explicit choices.
-traceE ::
-  Prob (->) r (Either a s) (Either b s) ->
-  Prob (->) r a b
-traceE (Prob f) = Prob $ \k ->
-  let step (x, Left b) = k (x, b)
-      step (x, Right s) = f step (x, Right s)
-   in \(x, a) -> f step (x, Left a)
+-- | Least-fixpoint trace over 'Either'. @Right@ values feed back and @Left@
+-- values escape. Strict numeric scalars can diverge on genuine cycles;
+-- 'traceEN' supplies the explicit bounded alternative.
+traceE :: Prob m r (Either a s) (Either b s) -> Prob m r a b
+traceE p = probCPS $ \(x, a) -> CPS $ \k ->
+  let step' (x', Left b) = k (x', b)
+      step' (x', Right s) = runProb p step' (x', Right s)
+   in runProb p step' (x, Left a)
 {-# INLINE traceE #-}
 
--- | Fuel-bounded variant of 'traceE'.  After the fuel is exhausted, re-entries
--- contribute the supplied @zero@ value.  This converges to the least fixpoint
--- with error proportional to the probability of not having terminated by the
--- fuel limit.
-traceEN ::
-  r ->
-  Int ->
-  Prob (->) r (Either a s) (Either b s) ->
-  Prob (->) r a b
-traceEN zero n0 (Prob f) = Prob $ \k ->
-  let step _ (x, Left b) = k (x, b)
-      step n (x, Right s)
-        | n <= 0 = zero
-        | otherwise = f (step (n - 1)) (x, Right s)
-   in \(x, a) -> f (step n0) (x, Left a)
+-- | Fuel-bounded 'traceE'. Exhausted re-entries contribute @zero@.
+traceEN :: (Applicative m) => r -> Int -> Prob m r (Either a s) (Either b s) -> Prob m r a b
+traceEN zero n0 p = probCPS $ \(x, a) -> CPS $ \k ->
+  let step' _ (x', Left b) = k (x', b)
+      step' n (x', Right s)
+        | n <= 0 = pure zero
+        | otherwise = runProb p (step' (n - 1)) (x', Right s)
+   in runProb p (step' n0) (x, Left a)
 {-# INLINE traceEN #-}

@@ -11,7 +11,7 @@ homepage: https://github.com/tonyday567/circuits-prob#readme
 bug-reports: https://github.com/tonyday567/circuits-prob/issues
 synopsis: probability arrow over circuits
 description:
-  The double-dual probability arrow and Markov-category oracles,
+  The quantified-Step/CPS probability arrow and Markov-category oracles,
   split out of core circuits so the substrate can stay focused on
   wiring and processes.
 

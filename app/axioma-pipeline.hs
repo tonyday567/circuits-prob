@@ -12,14 +12,14 @@ module Main where
 import Circuit.Axioma.Test
   ( allBoolFns,
     approx,
-    check,
     pairBoolFns,
     pairDoubleFns,
+    runCheck,
   )
 import Circuit.Bimonoid (Copy (..), Discard (..))
 import Circuit.Category (id, (.), (.>))
 import Circuit.Markov (copyNatural, deterministic, discardNatural)
-import Circuit.Prob (Prob (..), choiceBy, copyP, discardP, embed, fromWeighted, parFG, parGF, score)
+import Circuit.Prob (PureProb, choiceBy, copyP, discardP, embed, fromWeighted, parFG, parGF, runPureProb, score)
 import Circuit.Rel
 import Circuit.Tensor (Tensor)
 import ProbOracles
@@ -41,12 +41,12 @@ probEqOver' ::
   (Eq r) =>
   [a] ->
   [b -> r] ->
-  Prob (->) r a b ->
-  Prob (->) r a b ->
+  PureProb r a b ->
+  PureProb r a b ->
   Bool
-probEqOver' as ks (Prob p) (Prob q) =
+probEqOver' as ks p q =
   and
-    [ p (\((), b) -> k b) ((), a) == q (\((), b) -> k b) ((), a)
+    [ runPureProb p (\((), b) -> k b) ((), a) == runPureProb q (\((), b) -> k b) ((), a)
     | k <- ks,
       a <- as
     ]
@@ -57,10 +57,10 @@ centralP ::
   (Eq r) =>
   [(a, c)] ->
   [(b, d) -> r] ->
-  (Prob (->) r a b -> Prob (->) r c d -> Prob (->) r (a, c) (b, d)) ->
-  (Prob (->) r a b -> Prob (->) r c d -> Prob (->) r (a, c) (b, d)) ->
-  Prob (->) r a b ->
-  [Prob (->) r c d] ->
+  (PureProb r a b -> PureProb r c d -> PureProb r (a, c) (b, d)) ->
+  (PureProb r a b -> PureProb r c d -> PureProb r (a, c) (b, d)) ->
+  PureProb r a b ->
+  [PureProb r c d] ->
   Bool
 centralP inputs ks parN1 parN2 f =
   all (\g -> probEqOver' inputs ks (parN1 f g) (parN2 f g))
@@ -69,16 +69,16 @@ centralP inputs ks parN1 parN2 f =
 -- canonical 'Tensor' instance.  The caller supplies the nesting ('parFG' or
 -- 'parGF') to test.
 copyNaturalP ::
-  (Prob (->) r a (b, b) -> Prob (->) r a (b, b) -> Bool) ->
-  (forall c d. Prob (->) r c d -> Prob (->) r c d -> Prob (->) r (c, c) (d, d)) ->
-  Prob (->) r a b ->
+  (PureProb r a (b, b) -> PureProb r a (b, b) -> Bool) ->
+  (forall c d. PureProb r c d -> PureProb r c d -> PureProb r (c, c) (d, d)) ->
+  PureProb r a b ->
   Bool
 copyNaturalP eq parF f = eq (copyP . f) (parF f f . copyP)
 
 -- | Discard-naturality check for the premonoidal 'Prob' base.
 discardNaturalP ::
-  (Prob (->) r a () -> Prob (->) r a () -> Bool) ->
-  Prob (->) r a b ->
+  (PureProb r a () -> PureProb r a () -> Bool) ->
+  PureProb r a b ->
   Bool
 discardNaturalP eq f = eq (discardP . f) discardP
 
@@ -92,21 +92,21 @@ discardNaturalP eq f = eq (discardP . f) discardP
 -- but the converse fails.  'squareKBool' is central against symmetric probes
 -- because XOR is associative and commutative; an asymmetric probe is needed
 -- to witness the failure.
-squareKBool :: Prob (->) Bool Bool Bool
+squareKBool :: PureProb Bool Bool Bool
 squareKBool = choiceBy (/=) (embed id) (embed not)
 
 -- | Another non-linear Bool kernel: ANDs the continuation at both truth values.
 --
 -- Used as an asymmetric probe to show that 'squareKBool' is not central.
-andKBool :: Prob (->) Bool Bool Bool
+andKBool :: PureProb Bool Bool Bool
 andKBool = choiceBy (&&) (embed id) (embed not)
 
 -- | Boolean-valued probe morphisms for centrality tests.
-boolProbes :: [Prob (->) Bool Bool Bool]
+boolProbes :: [PureProb Bool Bool Bool]
 boolProbes = [embed id, embed not, squareKBool, andKBool]
 
 -- | Double-valued probe morphisms for centrality tests.
-doubleProbes :: [Prob (->) Double Bool Bool]
+doubleProbes :: [PureProb Double Bool Bool]
 doubleProbes = [embed id, embed not]
 
 -- | Inputs for centrality tests where both components are 'Bool'.
@@ -172,14 +172,14 @@ finRelDeterministic f = finRelCopyNatural f && finRelDiscardNatural f
 -- ---------------------------------------------------------------------------
 
 -- | Fair coin with total mass 1.
-coin :: Prob (->) Double () Bool
+coin :: PureProb Double () Bool
 coin = fromWeighted [(True, 0.25), (False, 0.75)]
 
 -- | Mass-zero kernel — copy-natural but not discard-natural.
 --
 -- This is the relevant corner of the Prob square: duplication of a zero
 -- measure is still zero, but discard expects mass 1.
-massZero :: Prob (->) Double () Bool
+massZero :: PureProb Double () Bool
 massZero = fromWeighted []
 
 -- ---------------------------------------------------------------------------
@@ -191,48 +191,48 @@ main = do
   results <-
     sequence
       [ -- Markov-category oracles (Ex9): copy/discard naturality is morphism-level
-        check "FinRel finRelId is deterministic" $
+        runCheck "FinRel finRelId is deterministic" $
           finRelDeterministic finRelId,
-        check "FinRel finRelZeroMap is deterministic" $
+        runCheck "FinRel finRelZeroMap is deterministic" $
           finRelDeterministic finRelZeroMap,
-        check "FinRel finRelTotal is discard-natural but not copy-natural" $
+        runCheck "FinRel finRelTotal is discard-natural but not copy-natural" $
           finRelDiscardNatural finRelTotal && not (finRelCopyNatural finRelTotal),
-        check "FinRel finRelNeither is neither copy- nor discard-natural" $
+        runCheck "FinRel finRelNeither is neither copy- nor discard-natural" $
           not (finRelCopyNatural finRelNeither) && not (finRelDiscardNatural finRelNeither),
-        check "FinRel finRelEmpty is copy-natural but not discard-natural (relevant corner)" $
+        runCheck "FinRel finRelEmpty is copy-natural but not discard-natural (relevant corner)" $
           finRelCopyNatural finRelEmpty && not (finRelDiscardNatural finRelEmpty),
         -- Copy/discards naturality via finite separators
-        check "Prob copy natural for embed (deterministic fragment, FG nesting)" $
-          copyNaturalP probCopySep parFG (embed not :: Prob (->) Bool Bool Bool),
-        check "Prob copy natural for embed (deterministic fragment, GF nesting)" $
-          copyNaturalP probCopySep parGF (embed not :: Prob (->) Bool Bool Bool),
-        check "Prob copy NOT natural for coin (correlation vs independence, FG)" $
+        runCheck "Prob copy natural for embed (deterministic fragment, FG nesting)" $
+          copyNaturalP probCopySep parFG (embed not :: PureProb Bool Bool Bool),
+        runCheck "Prob copy natural for embed (deterministic fragment, GF nesting)" $
+          copyNaturalP probCopySep parGF (embed not :: PureProb Bool Bool Bool),
+        runCheck "Prob copy NOT natural for coin (correlation vs independence, FG)" $
           not (copyNaturalP probCopySepDouble parFG coin),
-        check "Prob copy NOT natural for coin (correlation vs independence, GF)" $
+        runCheck "Prob copy NOT natural for coin (correlation vs independence, GF)" $
           not (copyNaturalP probCopySepDouble parGF coin),
-        check "Prob squareKBool is copy-natural with neither nesting" $
+        runCheck "Prob squareKBool is copy-natural with neither nesting" $
           not (copyNaturalP probCopySep parFG squareKBool)
             && not (copyNaturalP probCopySep parGF squareKBool),
-        check "Prob massZero is copy-natural but not discard-natural (relevant corner)" $
+        runCheck "Prob massZero is copy-natural but not discard-natural (relevant corner)" $
           copyNaturalP probCopySepDouble parFG massZero
             && not (discardNaturalP probDiscardSep massZero),
         -- Discard on the mass-1 fragment
-        check "Prob discard natural for coin (mass-1 fragment)" $
+        runCheck "Prob discard natural for coin (mass-1 fragment)" $
           discardNaturalP probDiscardSep coin,
-        check "Prob discard fails for unnormalised score (*2) . coin" $
+        runCheck "Prob discard fails for unnormalised score (*2) . coin" $
           not (discardNaturalP probDiscardSep (score (* 2) . coin)),
         -- Centrality in the premonoidal centre: deterministic ⊊ central ⊊ all
-        check "Prob embed not is central (linear in continuation)" $
-          centralP boolInputs continuationsBool parFG parGF (embed not :: Prob (->) Bool Bool Bool) boolProbes,
-        check "Prob coin is central (linear in continuation)" $
+        runCheck "Prob embed not is central (linear in continuation)" $
+          centralP boolInputs continuationsBool parFG parGF (embed not :: PureProb Bool Bool Bool) boolProbes,
+        runCheck "Prob coin is central (linear in continuation)" $
           centralP unitBoolInputs continuationsDouble parFG parGF coin doubleProbes,
-        check "Prob score (*2) is central (linear in continuation)" $
-          centralP boolInputs continuationsDouble parFG parGF (score (* 2) :: Prob (->) Double Bool Bool) doubleProbes,
-        check "Prob squareKBool is NOT central (non-linear in continuation)" $
+        runCheck "Prob score (*2) is central (linear in continuation)" $
+          centralP boolInputs continuationsDouble parFG parGF (score (* 2) :: PureProb Double Bool Bool) doubleProbes,
+        runCheck "Prob squareKBool is NOT central (non-linear in continuation)" $
           not (centralP boolInputs continuationsBool parFG parGF squareKBool boolProbes),
         -- score (*2) fails copy-naturality: it multiplies once, duplication multiplies twice
-        check "Prob score (*2) is NOT copy-natural" $
-          not (copyNaturalP probCopySepDouble parFG (score (* 2) :: Prob (->) Double Bool Bool))
+        runCheck "Prob score (*2) is NOT copy-natural" $
+          not (copyNaturalP probCopySepDouble parFG (score (* 2) :: PureProb Double Bool Bool))
       ]
   if and results
     then putStrLn "\nAll pipeline tests passed."

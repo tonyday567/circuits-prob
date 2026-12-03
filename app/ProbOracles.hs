@@ -12,37 +12,37 @@ module ProbOracles
 where
 
 import Circuit.Axioma.Test (approx, pairBoolFns, pairDoubleFns)
-import Circuit.Prob (Prob (..))
+import Circuit.Prob (PureProb, probToPure)
 import Prelude hiding (curry, id, uncurry, (.))
 
--- | Equality oracle for @Prob (->) r a b@ using a supplied input set and
+-- | Equality oracle for @PureProb r a b@ using a supplied input set and
 -- continuation set.
 probEqOver ::
   forall a b r.
   (Bounded a, Enum a, Eq r) =>
   [b -> r] ->
-  Prob (->) r a b ->
-  Prob (->) r a b ->
+  PureProb r a b ->
+  PureProb r a b ->
   Bool
-probEqOver ks (Prob p) (Prob q) =
+probEqOver ks p q =
   and
-    [ p (\((), b) -> k b) ((), a) == q (\((), b) -> k b) ((), a)
+    [ probToPure p (\((), b) -> k b) ((), a) == probToPure q (\((), b) -> k b) ((), a)
     | k <- ks,
       a <- [minBound .. maxBound :: a]
     ]
 
--- | Equality oracle for @Prob (->) Double a b@ using a supplied input set and
+-- | Equality oracle for @PureProb Double a b@ using a supplied input set and
 -- {0,1}-valued continuation set.
 probEqDoubleOver ::
   forall a b.
   (Bounded a, Enum a) =>
   [b -> Double] ->
-  Prob (->) Double a b ->
-  Prob (->) Double a b ->
+  PureProb Double a b ->
+  PureProb Double a b ->
   Bool
-probEqDoubleOver ks (Prob p) (Prob q) =
+probEqDoubleOver ks p q =
   and
-    [ approx (p (\((), b) -> k b) ((), a)) (q (\((), b) -> k b) ((), a))
+    [ approx (probToPure p (\((), b) -> k b) ((), a)) (probToPure q (\((), b) -> k b) ((), a))
     | k <- ks,
       a <- [minBound .. maxBound :: a]
     ]
@@ -50,9 +50,9 @@ probEqDoubleOver ks (Prob p) (Prob q) =
 -- | Separator predicate for copy-naturality with a 'Bool' scalar.
 probCopySep ::
   forall a b.
-  (Bounded a, Enum a, Bounded b, Enum b) =>
-  Prob (->) Bool a (b, b) ->
-  Prob (->) Bool a (b, b) ->
+  (Bounded a, Enum a, Bounded b, Enum b, Eq b) =>
+  PureProb Bool a (b, b) ->
+  PureProb Bool a (b, b) ->
   Bool
 probCopySep =
   probEqOver (pairBoolFns bs)
@@ -62,9 +62,9 @@ probCopySep =
 -- | Separator predicate for copy-naturality with a 'Double' scalar.
 probCopySepDouble ::
   forall a b.
-  (Bounded a, Enum a, Bounded b, Enum b) =>
-  Prob (->) Double a (b, b) ->
-  Prob (->) Double a (b, b) ->
+  (Bounded a, Enum a, Bounded b, Enum b, Eq b) =>
+  PureProb Double a (b, b) ->
+  PureProb Double a (b, b) ->
   Bool
 probCopySepDouble =
   probEqDoubleOver (map toDoubleFn (pairBoolFns bs))
@@ -76,8 +76,8 @@ probCopySepDouble =
 probDiscardSep ::
   forall a.
   (Bounded a, Enum a) =>
-  Prob (->) Double a () ->
-  Prob (->) Double a () ->
+  PureProb Double a () ->
+  PureProb Double a () ->
   Bool
 probDiscardSep =
   probEqDoubleOver [const 0, const 1]

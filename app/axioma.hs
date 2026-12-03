@@ -8,67 +8,68 @@
 -- semantics.
 module Main where
 
-import Circuit.Axioma.Test (approx, check)
+import Circuit.Axioma.Test (approx, runCheck, runCheckIO)
 import Circuit.Category (K (..), id, (.))
 import Circuit.Channel (Channel (..))
 import Circuit.Poly (Mono, MooreP, monoIn)
 import Circuit.Prob
-  ( Prob (..),
+  ( Prob,
+    PureProb,
     Semiring (..),
     Tropical (..),
     discardP,
     embed,
     fromWeighted,
+    kleisliToProb,
     mass,
     orP,
     parFG,
     parGF,
+    probToKleisli,
+    probToPure,
+    pureToProb,
+    runProbK,
+    runPureProb,
     score,
     traceE,
     traceEN,
   )
 import Control.Monad (replicateM_)
+import Data.Functor.Identity (Identity)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (foldl', replicate)
 import Prelude hiding (id, (.))
 import Prelude qualified as Pre
-
--- | 'check' for assertions that live in 'IO'.
-checkIO :: String -> IO Bool -> IO Bool
-checkIO name act = do
-  ok <- act
-  putStrLn $ (if ok then "PASS " else "FAIL ") ++ name
-  pure ok
 
 -- ---------------------------------------------------------------------------
 -- Prob helpers for fragment oracles
 -- ---------------------------------------------------------------------------
 
 -- | Fair coin with total mass 1.
-coin :: Prob (->) Double () Bool
+coin :: PureProb Double () Bool
 coin = fromWeighted [(True, 0.25), (False, 0.75)]
 
 -- | Unnormalised weighted measure with total mass 1.5.
-unnorm :: Prob (->) Double () Bool
+unnorm :: PureProb Double () Bool
 unnorm = fromWeighted [(True, 0.5), (False, 1.0)]
 
 -- | A deliberately non-linear inhabitant: squares its continuation.
-squareK :: Prob (->) Double a a
-squareK = Prob $ \k p -> k p * k p
+squareK :: PureProb Double a a
+squareK = pureToProb $ \k p -> k p * k p
 
 -- | Evaluate a measure-free morphism against a continuation on the output.
-ev :: Prob (->) Double () b -> ((b -> Double) -> Double)
-ev (Prob f) k = f (\((), b) -> k b) ((), ())
+ev :: PureProb Double () b -> ((b -> Double) -> Double)
+ev p k = runPureProb p (\((), b) -> k b) ((), ())
 
 -- | Geometric trial body: state counts flips; heads escapes with the count.
-geomBody :: Double -> Prob (->) Double (Either () Int) (Either Int Int)
-geomBody p = Prob $ \k (x, e) ->
+geomBody :: Double -> PureProb Double (Either () Int) (Either Int Int)
+geomBody p = pureToProb $ \k (x, e) ->
   let n = case e of Left () -> 0; Right m -> m
    in p * k (x, Left (n + 1)) + (1 - p) * k (x, Right (n + 1))
 
 -- | A three-state walk on 'Int': from s, either exit with s (Left) or move to
 -- s+1 (Right). Used for the Bool trace reachability oracle.
-walkBody :: Prob (->) Bool (Either Int Int) (Either Int Int)
+walkBody :: PureProb Bool (Either Int Int) (Either Int Int)
 walkBody = orP (embed exit) (embed stepR)
   where
     exit e = Left (either id id e)
@@ -76,10 +77,10 @@ walkBody = orP (embed exit) (embed stepR)
 
 -- | Reachability test via the Bool least-fixpoint trace.
 reach :: Int -> Bool
-reach target = runProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
+reach target = runPureProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 
 -- ---------------------------------------------------------------------------
--- Keystone: MooreP (,) s (Prob (->) r) (Mono i o)
+-- Keystone: MooreP (,) s (Prob Identity r) (Mono i o)
 --
 -- The stochastic Moore machine, stepped by expectation. The scalar @r@ selects
 -- the semantics: @Double@ for probability, @Tropical@ for min-plus / Viterbi.
@@ -100,7 +101,7 @@ reach target = runProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 expectSystem ::
   (Eq s, Semiring r) =>
   [s] ->
-  MooreP (,) s (Prob (->) r) (Mono i o) ->
+  MooreP (,) s (Prob Identity r) (Mono i o) ->
   [i] ->
   (s -> r) ->
   s ->
@@ -114,7 +115,7 @@ expectSystem states sys is q s0 =
     step dist i s' =
       foldl' sAdd sZero [dist s `sMul` pTrans s i s' | s <- states]
     pTrans s i s' =
-      runProb
+      runPureProb
         commitLeg
         (\((), s'') -> if s' == s'' then sOne else sZero)
         ((), (s, monoIn i))
@@ -127,10 +128,10 @@ data S3 = S0 | S1 | S2
 --
 -- From each state, stay with probability 0.5 and move to the next state
 -- (cyclically) with probability 0.5.
-chain3Prob :: MooreP (,) S3 (Prob (->) Double) (Mono () ())
+chain3Prob :: MooreP (,) S3 (Prob Identity Double) (Mono () ())
 chain3Prob = Channel commitLeg emitLeg
   where
-    commitLeg = Prob $ \k (x, (s, _)) ->
+    commitLeg = pureToProb $ \k (x, (s, _)) ->
       let next = case s of
             S0 -> [(S0, 0.5), (S1, 0.5)]
             S1 -> [(S1, 0.5), (S2, 0.5)]
@@ -142,10 +143,10 @@ chain3Prob = Channel commitLeg emitLeg
 --
 -- Staying costs 1, moving costs 2. The cheapest n-step path to a state is the
 -- Viterbi value.
-chain3Tropical :: MooreP (,) S3 (Prob (->) Tropical) (Mono () ())
+chain3Tropical :: MooreP (,) S3 (Prob Identity Tropical) (Mono () ())
 chain3Tropical = Channel commitLeg emitLeg
   where
-    commitLeg = Prob $ \k (x, (s, _)) ->
+    commitLeg = pureToProb $ \k (x, (s, _)) ->
       let next = case s of
             S0 -> [(S0, Tropical 1), (S1, Tropical 2)]
             S1 -> [(S1, Tropical 1), (S2, Tropical 2)]
@@ -199,10 +200,10 @@ nextS S2 = S0
 -- This is the reachability / model-checking row:
 -- @expectSystem@ with @r = Bool@ answers "is there a path from @s0@ to a state
 -- satisfying @q@ in exactly @n@ steps?"
-chain3Bool :: MooreP (,) S3 (Prob (->) Bool) (Mono () ())
+chain3Bool :: MooreP (,) S3 (Prob Identity Bool) (Mono () ())
 chain3Bool = Channel commitLeg emitLeg
   where
-    commitLeg = Prob $ \k (x, (s, _)) ->
+    commitLeg = pureToProb $ \k (x, (s, _)) ->
       let next = case s of
             S0 -> [S0, S1]
             S1 -> [S1, S2]
@@ -252,21 +253,21 @@ sampleDouble ref = do
 
 -- | Monte Carlo version of the three-state chain: sample a successor rather
 -- than enumerating the expectation.
-chain3IO :: IORef RNG -> MooreP (,) S3 (Prob (K IO) Double) (Mono () ())
+chain3IO :: IORef RNG -> MooreP (,) S3 (Prob IO Double) (Mono () ())
 chain3IO ref = Channel commitLeg emitLeg
   where
-    commitLeg = Prob $ \k -> K $ \(x, (s, _)) -> do
+    commitLeg = kleisliToProb $ \k -> K $ \(x, (s, _)) -> do
       u <- sampleDouble ref
       let s' = if u < 0.5 then s else nextS s
       runK k (x, s')
-    emitLeg = Prob $ \k -> K $ \(x, _) -> runK k (x, ((), ((), ())))
+    emitLeg = kleisliToProb $ \k -> K $ \(x, _) -> runK k (x, ((), ((), ())))
 
 -- | Run one @K IO@ trajectory for @n@ steps, returning the final state.
 --
--- The continuation passed to 'runProb' returns a dummy scalar and writes the
+-- The continuation passed to 'runProbK' returns a dummy scalar and writes the
 -- sampled next state into a fresh 'IORef'; this is how we extract the state
 -- from an expectation transformer.
-runTrajectoryIO :: MooreP (,) S3 (Prob (K IO) Double) (Mono () ()) -> Int -> S3 -> IO S3
+runTrajectoryIO :: MooreP (,) S3 (Prob IO Double) (Mono () ()) -> Int -> S3 -> IO S3
 runTrajectoryIO sys = go
   where
     Channel commitLeg _ = sys
@@ -275,12 +276,12 @@ runTrajectoryIO sys = go
     step s = do
       nextRef <- newIORef s
       let cont = K $ \(_, s') -> writeIORef nextRef s' >> pure 0
-      _ <- runK (runProb commitLeg cont) ((), (s, monoIn ()))
+      _ <- runK (runProbK commitLeg cont) ((), (s, monoIn ()))
       readIORef nextRef
 
 -- | Empirical occupancy probabilities after @nSteps@, estimated from
 -- @nTrials@ trajectories starting at @s0@.
-mcOccupancy :: MooreP (,) S3 (Prob (K IO) Double) (Mono () ()) -> Int -> Int -> S3 -> IO [Double]
+mcOccupancy :: MooreP (,) S3 (Prob IO Double) (Mono () ()) -> Int -> Int -> S3 -> IO [Double]
 mcOccupancy sys nTrials nSteps s0 = do
   counts <- newIORef (0 :: Int, 0, 0)
   let trial = do
@@ -296,109 +297,144 @@ mcOccupancy sys nTrials nSteps s0 = do
       toDouble = fromIntegral
   pure [toDouble c0 / total, toDouble c1 / total, toDouble c2 / total]
 
+-- | The pure old/new maps preserve continuation calls at a non-unit channel.
+pureNonUnitRoundTrip :: Bool
+pureNonUnitRoundTrip =
+  let p =
+        pureToProb
+          ( \cont (ch, n) ->
+              fromIntegral n * cont (ch, True) + cont (ch, False)
+          ) ::
+          PureProb Double Int Bool
+      test (ch, b) = (if ch then 2 else 3) * if b then 5 else 7
+      expected = 3 * test (False, True) + test (False, False)
+      extracted = probToPure p test (False, 3)
+      reembedded = runPureProb (pureToProb (probToPure p)) test (False, 3)
+   in extracted == expected && reembedded == expected
+
+-- | The Kleisli old/new maps preserve effects and results at a non-unit channel.
+kleisliNonUnitRoundTrip :: IO Bool
+kleisliNonUnitRoundTrip = do
+  visits <- newIORef ([] :: [Int])
+  let p =
+        kleisliToProb
+          ( \k -> K $ \(ch, n) -> do
+              modifyIORef' visits (<> [n])
+              runK k (ch, odd n)
+          ) ::
+          Prob IO (Bool, Bool) Int Bool
+      cont = K $ \(ch, b) -> pure (ch, b)
+      run p' = runK (runProbK p' cont) (False, 3)
+  direct <- run p
+  roundTripped <- run (kleisliToProb (probToKleisli p))
+  seen <- readIORef visits
+  pure (direct == (False, True) && roundTripped == direct && seen == [3, 3])
+
 main :: IO ()
 main = do
   results <-
     sequence
-      [ -- Deterministic fragment
-        check "Prob embed preserves identity" $
+      [ -- Exact representation maps at non-unit channels
+        runCheck "Prob pure old/new maps roundtrip at a non-unit channel" pureNonUnitRoundTrip,
+        -- Deterministic fragment
+        runCheck "Prob embed preserves identity" $
           let k ((), b) = fromIntegral b :: Double
-           in runProb (embed id) k ((), 5 :: Int) == k ((), 5 :: Int),
-        check "Prob embed preserves composition" $
+           in runPureProb (embed id) k ((), 5 :: Int) == k ((), 5 :: Int),
+        runCheck "Prob embed preserves composition" $
           let f = (+ 10) :: Int -> Int
               g = (* 3) :: Int -> Int
               k ((), c) = fromIntegral c :: Double
-           in runProb (embed (f Pre.. g)) k ((), 5)
-                == runProb (embed f . embed g) k ((), 5),
+           in runPureProb (embed (f Pre.. g)) k ((), 5)
+                == runPureProb (embed f . embed g) k ((), 5),
         -- Score modality structure
-        check "Prob score anti-homomorphism" $
+        runCheck "Prob score anti-homomorphism" $
           let w = (* 2.0) :: Double -> Double
               v = (+ 3.0) :: Double -> Double
               k ((), _) = 1.0 :: Double
-           in runProb (score w . score v) k ((), 5 :: Int)
-                == runProb (score (v Pre.. w)) k ((), 5 :: Int),
-        check "Prob score endos need not commute" $
+           in runPureProb (score w . score v) k ((), 5 :: Int)
+                == runPureProb (score (v Pre.. w)) k ((), 5 :: Int),
+        runCheck "Prob score endos need not commute" $
           let w = (* 2.0) :: Double -> Double
               v = (+ 3.0) :: Double -> Double
               k ((), _) = 1.0 :: Double
-           in runProb (score w . score v) k ((), 5 :: Int)
-                /= runProb (score v . score w) k ((), 5 :: Int),
+           in runPureProb (score w . score v) k ((), 5 :: Int)
+                /= runPureProb (score v . score w) k ((), 5 :: Int),
         -- Linear fragment: multiplicative endos central against real measures
-        check "Prob centrality of (*2) vs coin (linear fragment)" $
+        runCheck "Prob centrality of (*2) vs coin (linear fragment)" $
           approx
             (ev (score (* 2) . coin) (\b -> if b then 10 else 1))
             (ev (coin . score (* 2)) (\b -> if b then 10 else 1)),
         -- Affine/Markov fragment: affine endos central exactly on mass-1
-        check "Prob centrality of (+3) vs coin (mass 1, affine fragment)" $
+        runCheck "Prob centrality of (+3) vs coin (mass 1, affine fragment)" $
           approx
             (ev (score (+ 3) . coin) (\b -> if b then 10 else 1))
             (ev (coin . score (+ 3)) (\b -> if b then 10 else 1)),
-        check "Prob centrality of (+3) fails off mass-1 fragment" $
+        runCheck "Prob centrality of (+3) fails off mass-1 fragment" $
           not
             ( approx
                 (ev (score (+ 3) . unnorm) (\b -> if b then 10 else 1))
                 (ev (unnorm . score (+ 3)) (\b -> if b then 10 else 1))
             ),
         -- Outside the linear fragment even normalised measures fail centrality
-        check "Prob centrality of (^2) fails vs coin" $
+        runCheck "Prob centrality of (^2) fails vs coin" $
           not
             ( approx
                 (ev (score (^ (2 :: Int)) . coin) (\b -> if b then 10 else 1))
                 (ev (coin . score (^ (2 :: Int))) (\b -> if b then 10 else 1))
             ),
         -- Fubini on the linear fragment
-        check "Prob parFG == parGF on coin x coin (Fubini)" $
+        runCheck "Prob parFG == parGF on coin x coin (Fubini)" $
           let k ((), (b, d)) = (if b then 10 else 1) * (if d then 100 else 1) :: Double
            in approx
-                (runProb (parFG coin coin) k ((), ((), ())))
-                (runProb (parGF coin coin) k ((), ((), ()))),
-        check "Prob parFG != parGF with squareK x coin (premonoidal)" $
+                (runPureProb (parFG coin coin) k ((), ((), ())))
+                (runPureProb (parGF coin coin) k ((), ((), ()))),
+        runCheck "Prob parFG != parGF with squareK x coin (premonoidal)" $
           let k ((), (b, d)) = b + (if d then 10 else 1) :: Double
            in not
                 ( approx
-                    (runProb (parFG squareK coin) k ((), (2.0, ())))
-                    (runProb (parGF squareK coin) k ((), (2.0, ())))
+                    (runPureProb (parFG squareK coin) k ((), (2.0, ())))
+                    (runPureProb (parGF squareK coin) k ((), (2.0, ())))
                 ),
         -- Mass detects affineness / discardability
-        check "Prob mass detects score breaking affineness" $
+        runCheck "Prob mass detects score breaking affineness" $
           approx (mass (score (* 2) . coin) ()) 2.0
             && approx (mass coin ()) 1.0,
         -- Traced Either: computability graded by scalar
-        check "Prob traceEN converges to 1/p for geometric (error ~ q^fuel)" $
+        runCheck "Prob traceEN converges to 1/p for geometric (error ~ q^fuel)" $
           let e n = ev (traceEN 0 n (geomBody 0.5)) fromIntegral
            in approx (e 60) 2.0 && e 5 < e 20 && e 20 < e 60,
-        check "Prob Bool trace reachability via lazy (||)" $
+        runCheck "Prob Bool trace reachability via lazy (||)" $
           reach 2,
-        -- Keystone: MooreP (,) (Prob (->) r) s (Mono i o)
-        check "Keystone: MooreP (,) (Prob Double) S3 (Mono () ()) typechecks" $
-          length (occupancyProb 0) == 3,
-        check "Keystone: exact occupancy after 2 steps" $
+        -- Keystone: MooreP (,) (Prob Identity r) s (Mono i o)
+        runCheck "Keystone: pure probability Channel observes the supplied zero-step seed" $
+          occupancyProb 0 == [1.0, 0.0, 0.0],
+        runCheck "Keystone: exact occupancy after 2 steps" $
           occupancyProb 2 == [0.25, 0.5, 0.25],
-        check "Keystone: exact occupancy after 3 steps" $
+        runCheck "Keystone: exact occupancy after 3 steps" $
           let probs = occupancyProb 3
               (p0, p1, p2) = case probs of
                 [p0', p1', p2'] -> (p0', p1', p2')
                 _ -> error "unreachable" -- occupancyProb 3 returns exactly three probabilities
            in approx p0 0.25 && approx p1 0.375 && approx p2 0.375,
-        check "Keystone: MooreP (,) (Prob Tropical) S3 (Mono () ()) typechecks" $
-          length (viterbiCost 0) == 3,
-        check "Keystone: tropical Viterbi cost after 2 steps" $
+        runCheck "Keystone: tropical Channel observes the supplied zero-step seed" $
+          viterbiCost 0 == [0.0, 1 / 0, 1 / 0],
+        runCheck "Keystone: tropical Viterbi cost after 2 steps" $
           viterbiCost 2 == [2.0, 3.0, 4.0],
-        check "Keystone: tropical Viterbi cost after 3 steps" $
+        runCheck "Keystone: tropical Viterbi cost after 3 steps" $
           viterbiCost 3 == [3.0, 4.0, 5.0],
         -- Bool reachability row
-        check "Keystone: MooreP (,) (Prob Bool) S3 (Mono () ()) typechecks" $
-          length (reachable 0) == 1,
-        check "Keystone: reachability after 1 step" $
+        runCheck "Keystone: Bool Channel observes the supplied zero-step seed" $
+          reachable 0 == [S0],
+        runCheck "Keystone: reachability after 1 step" $
           reachable 1 == [S0, S1],
-        check "Keystone: reachability after 2 steps" $
+        runCheck "Keystone: reachability after 2 steps" $
           reachable 2 == [S0, S1, S2],
         -- K IO Monte Carlo row
-        checkIO "Keystone: MooreP (,) (Prob (K IO) Double) S3 (Mono () ()) typechecks" $ do
+        runCheckIO "Prob Kleisli old/new maps roundtrip at a non-unit channel" kleisliNonUnitRoundTrip,
+        runCheckIO "Keystone: K IO Channel returns the supplied zero-step seed" $ do
           ref <- newIORef (RNG 0)
-          occ <- mcOccupancy (chain3IO ref) 10000 2 S0
-          pure $ length occ == 3,
-        checkIO "Keystone: Monte Carlo occupancy after 2 steps" $ do
+          runTrajectoryIO (chain3IO ref) 0 S0 >>= pure . (== S0),
+        runCheckIO "Keystone: Monte Carlo occupancy after 2 steps" $ do
           ref <- newIORef (RNG 0)
           [p0, p1, p2] <- mcOccupancy (chain3IO ref) 10000 2 S0
           pure $ abs (p0 - 0.25) < 0.02 && abs (p1 - 0.5) < 0.02 && abs (p2 - 0.25) < 0.02
