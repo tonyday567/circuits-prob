@@ -32,7 +32,7 @@ module Circuit.Markov
   )
 where
 
-import Circuit.Bimonoid (Copy (..), Discard (..))
+import Circuit.Bimonoid (Copy, Discard, copy, discard)
 import Circuit.Category (Category (..))
 import Circuit.Tensor (SemiTensor (..), Tensor)
 import Prelude hiding (id, (.))

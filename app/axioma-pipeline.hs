@@ -16,7 +16,7 @@ import Circuit.Axioma.Test
     pairDoubleFns,
     runCheck,
   )
-import Circuit.Bimonoid (Copy (..), Discard (..))
+import Circuit.Bimonoid (Copy, Discard, copy, discard)
 import Circuit.Category (id, (.), (.>))
 import Circuit.Markov (copyNatural, deterministic, discardNatural)
 import Circuit.Prob (PureProb, choiceBy, copyP, discardP, embed, fromWeighted, parFG, parGF, runPureProb, score)
