@@ -66,10 +66,6 @@ module Circuit.Prob
     -- * Traced Either (explicit, computability varies by scalar)
     traceE,
     traceEN,
-
-    -- * Semiring scalars
-    Semiring (..),
-    Tropical (..),
   )
 where
 
@@ -78,50 +74,15 @@ import Circuit.Channel (Step (..))
 import Circuit.Tensor (Unit, Unital (..))
 import Circuit.Traced (Assoc (..), OuterSwap (..), Strength (..), Trace (..))
 import Data.Functor.Identity (Identity (..))
-import Prelude hiding (id, (.))
-import Prelude qualified
+import NumHask.Algebra.Additive (Additive (..))
+import NumHask.Algebra.Multiplicative (Multiplicative (..))
+import Prelude hiding (id, (*), (+), (.))
 
 -- $setup
 -- >>> import Circuit.Prob
--- >>> import Prelude hiding (id, (.))
-
--- | A semiring: an additive monoid and a multiplicative monoid, with
--- multiplication distributing over addition.
---
--- This class is intentionally minimal. It captures the scalar structure
--- needed by 'Circuit.Prob' without pulling in a full numeric prelude.
-class Semiring r where
-  sAdd :: r -> r -> r
-  sMul :: r -> r -> r
-  sZero :: r
-  sOne :: r
-
--- | Min-plus tropical semiring over 'Double'.
---
--- Addition is 'min', multiplication is ordinary addition, the additive unit
--- is positive infinity, and the multiplicative unit is zero.
-newtype Tropical = Tropical {getTropical :: Double}
-  deriving (Eq, Ord, Show)
-
-instance Semiring Tropical where
-  sAdd (Tropical a) (Tropical b) = Tropical (Prelude.min a b)
-  sMul (Tropical a) (Tropical b) = Tropical (a + b)
-  sZero = Tropical (1 / 0)
-  sOne = Tropical 0
-
--- | 'Double' is the usual probability semiring.
-instance Semiring Double where
-  sAdd = (+)
-  sMul = (*)
-  sZero = 0
-  sOne = 1
-
--- | 'Bool' is the reachability / model-checking semiring.
-instance Semiring Bool where
-  sAdd = (||)
-  sMul = (&&)
-  sZero = False
-  sOne = True
+-- >>> import NumHask.Algebra.Additive (Additive (..))
+-- >>> import NumHask.Algebra.Multiplicative (Multiplicative (..))
+-- >>> import Prelude hiding (id, (+), (*), (.))
 
 -- | The continuation monad with fixed scalar @r@ over @m@.
 --
@@ -231,14 +192,14 @@ embed h = probCPS $ \(ch, a) -> pure (ch, h a)
 
 -- | Build a finite weighted kernel. Continuations are evaluated left to right
 -- in @m@ and their weighted results are combined with the scalar operations.
-fromKernel :: (Monad m, Semiring r) => (a -> [(b, r)]) -> Prob m r a b
+fromKernel :: (Monad m, Additive r, Multiplicative r) => (a -> [(b, r)]) -> Prob m r a b
 fromKernel f = probCPS $ \(ch, a) -> CPS $ \k -> do
-  rs <- traverse (\(b, w) -> fmap (sMul w) (k (ch, b))) (f a)
-  pure (foldr sAdd sZero rs)
+  rs <- traverse (\(b, w) -> fmap (w *) (k (ch, b))) (f a)
+  pure (foldr (+) zero rs)
 {-# INLINE fromKernel #-}
 
 -- | Build a probability morphism from a finite weighted table.
-fromWeighted :: (Monad m, Semiring r) => [(b, r)] -> Prob m r () b
+fromWeighted :: (Monad m, Additive r, Multiplicative r) => [(b, r)] -> Prob m r () b
 fromWeighted = fromKernel . const
 {-# INLINE fromWeighted #-}
 
@@ -254,13 +215,13 @@ score scale = probCPS $ \(ch, a) -> CPS $ \k -> fmap scale (k (ch, a))
 -- >>> let coin = fromWeighted [(True, 0.25), (False, 0.75)] :: PureProb Double () Bool
 -- >>> mass coin ()
 -- 1.0
-mass :: (Semiring r) => PureProb r a b -> a -> r
-mass p a = runPureProb p (const sOne) ((), a)
+mass :: (Multiplicative r) => PureProb r a b -> a -> r
+mass p a = runPureProb p (const one) ((), a)
 {-# INLINE mass #-}
 
 -- | Compute total effectful mass against a supplied unit continuation.
 massK :: (Monad m) => r -> Prob m r a b -> a -> m r
-massK one p a = runProb p (const (pure one)) ((), a)
+massK unit p a = runProb p (const (pure unit)) ((), a)
 {-# INLINE massK #-}
 
 -- | Deterministic copy.
@@ -386,10 +347,10 @@ traceE p = probCPS $ \(x, a) -> CPS $ \k ->
 
 -- | Fuel-bounded 'traceE'. Exhausted re-entries contribute @zero@.
 traceEN :: (Applicative m) => r -> Int -> Prob m r (Either a s) (Either b s) -> Prob m r a b
-traceEN zero n0 p = probCPS $ \(x, a) -> CPS $ \k ->
+traceEN empty n0 p = probCPS $ \(x, a) -> CPS $ \k ->
   let step' _ (x', Left b) = k (x', b)
       step' n (x', Right s)
-        | n <= 0 = pure zero
+        | n <= 0 = pure empty
         | otherwise = runProb p (step' (n - 1)) (x', Right s)
    in runProb p (step' n0) (x, Left a)
 {-# INLINE traceEN #-}

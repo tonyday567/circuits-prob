@@ -47,6 +47,7 @@ library
   build-depends:
     base >=4.20 && <5,
     circuits >=0.3 && <0.4,
+    numhask >=0.13.3 && <0.15,
 
 executable circuits-prob-axioma
   import: ghc-options-stanza
@@ -57,6 +58,7 @@ executable circuits-prob-axioma
     base >=4.20 && <5,
     circuits >=0.3 && <0.4,
     circuits-prob,
+    numhask >=0.13.3 && <0.15,
 
 executable circuits-prob-axioma-pipeline
   import: ghc-options-stanza

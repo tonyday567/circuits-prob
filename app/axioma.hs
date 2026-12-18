@@ -15,8 +15,6 @@ import Circuit.Poly (Mono, MooreP, monoIn)
 import Circuit.Prob
   ( Prob,
     PureProb,
-    Semiring (..),
-    Tropical (..),
     discardP,
     embed,
     fromWeighted,
@@ -38,7 +36,10 @@ import Control.Monad (replicateM_)
 import Data.Functor.Identity (Identity)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (foldl', replicate)
-import Prelude hiding (id, (.))
+import NumHask (MinPlus (..))
+import NumHask.Algebra.Additive (Additive (..))
+import NumHask.Algebra.Multiplicative (Multiplicative (..))
+import Prelude hiding (id, (*), (+), (.))
 import Prelude qualified as Pre
 
 -- ---------------------------------------------------------------------------
@@ -83,7 +84,8 @@ reach target = runPureProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 -- Keystone: MooreP (,) s (Prob Identity r) (Mono i o)
 --
 -- The stochastic Moore machine, stepped by expectation. The scalar @r@ selects
--- the semantics: @Double@ for probability, @Tropical@ for min-plus / Viterbi.
+-- the semantics: @Double@ for probability, @MinPlus Double@ for min-plus /
+-- Viterbi.
 --
 -- The runners seed a point mass at the caller's @s0@; the recurrent Channel
 -- carries only commit and emit legs.
@@ -97,10 +99,10 @@ reach target = runPureProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 -- otherwise emit observes only the final post-commit state.
 --
 -- For @r = Double@ this is ordinary expectation over the final observation
--- distribution. For @r = Tropical@ it is the min-plus cost of the cheapest
+-- distribution. For @r = MinPlus Double@ it is the min-plus cost of the cheapest
 -- final observation.
 expectSystem ::
-  (Eq s, Semiring r) =>
+  (Eq s, Additive r, Multiplicative r) =>
   [s] ->
   MooreP (,) s (Prob Identity r) (Mono i o) ->
   [i] ->
@@ -108,17 +110,17 @@ expectSystem ::
   s ->
   r
 expectSystem states sys is q s0 =
-  foldl' sAdd sZero [observe s `sMul` distFinal s | s <- states]
+  foldl' (+) zero [observe s * distFinal s | s <- states]
   where
     Channel commitLeg emitLeg = sys
     distFinal = foldl' step initDist is
-    initDist s = if s == s0 then sOne else sZero
+    initDist s = if s == s0 then one else zero
     step dist i s' =
-      foldl' sAdd sZero [dist s `sMul` pTrans s i s' | s <- states]
+      foldl' (+) zero [dist s * pTrans s i s' | s <- states]
     pTrans s i s' =
       runPureProb
         commitLeg
-        (\((), s'') -> if s' == s'' then sOne else sZero)
+        (\((), s'') -> if s' == s'' then one else zero)
         ((), (s, monoIn i))
     observe s =
       runPureProb
@@ -145,19 +147,19 @@ chain3Prob = Channel commitLeg emitLeg
        in foldl' (+) 0 [p * k (x, s') | (s', p) <- next]
     emitLeg = embed (\s -> ((), (s, ())))
 
--- | Tropical semantics: the same graph with transition costs.
+-- | Min-plus semantics: the same graph with transition costs.
 --
 -- Staying costs 1, moving costs 2. The cheapest n-step path to a state is the
 -- Viterbi value.
-chain3Tropical :: MooreP (,) S3 (Prob Identity Tropical) (Mono () S3)
-chain3Tropical = Channel commitLeg emitLeg
+chain3MinPlus :: MooreP (,) S3 (Prob Identity (MinPlus Double)) (Mono () S3)
+chain3MinPlus = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
       let next = case s of
-            S0 -> [(S0, Tropical 1), (S1, Tropical 2)]
-            S1 -> [(S1, Tropical 1), (S2, Tropical 2)]
-            S2 -> [(S2, Tropical 1), (S0, Tropical 2)]
-       in foldl' sAdd sZero [c `sMul` k (x, s') | (s', c) <- next]
+            S0 -> [(S0, MinPlus 1), (S1, MinPlus 2)]
+            S1 -> [(S1, MinPlus 1), (S2, MinPlus 2)]
+            S2 -> [(S2, MinPlus 1), (S0, MinPlus 2)]
+       in foldl' (+) zero [c * k (x, s') | (s', c) <- next]
     emitLeg = embed (\s -> ((), (s, ())))
 
 -- | Exact occupancy probabilities for the 3-state chain after @n@ steps,
@@ -180,7 +182,7 @@ occupancyProb n =
   where
     getMass s = expectSystem [S0, S1, S2] chain3Prob (replicate n ()) (\s' -> if s' == s then 1 else 0) S0
 
--- | Tropical (Viterbi) cost to be in each state after @n@ steps, starting from
+-- | Min-plus (Viterbi) cost to be in each state after @n@ steps, starting from
 -- @S0@.
 --
 -- >>> viterbiCost 0
@@ -193,7 +195,7 @@ occupancyProb n =
 -- [2.0,3.0,4.0]
 viterbiCost :: Int -> [Double]
 viterbiCost n =
-  [getTropical (expectSystem [S0, S1, S2] chain3Tropical (replicate n ()) (\s' -> if s' == s then sOne else sZero) S0) | s <- [S0, S1, S2]]
+  [getMinPlus (expectSystem [S0, S1, S2] chain3MinPlus (replicate n ()) (\s' -> if s' == s then one else zero) S0) | s <- [S0, S1, S2]]
 
 -- | Cyclic successor on the three-state chain.
 nextS :: S3 -> S3
@@ -224,7 +226,7 @@ chain3Bool = Channel commitLeg emitLeg
             S0 -> [S0, S1]
             S1 -> [S1, S2]
             S2 -> [S2, S0]
-       in foldl' sAdd sZero [k (x, s') | s' <- next]
+       in foldl' (+) zero [k (x, s') | s' <- next]
     emitLeg = embed (\s -> ((), (s, ())))
 
 -- | States reachable from @S0@ in exactly @n@ steps under the Boolean
@@ -452,11 +454,11 @@ main = do
                 [p0', p1', p2'] -> (p0', p1', p2')
                 _ -> error "unreachable" -- occupancyProb 3 returns exactly three probabilities
            in approx p0 0.25 && approx p1 0.375 && approx p2 0.375,
-        runCheck "Keystone: tropical Channel observes the supplied zero-step seed" $
+        runCheck "Keystone: min-plus Channel observes the supplied zero-step seed" $
           viterbiCost 0 == [0.0, 1 / 0, 1 / 0],
-        runCheck "Keystone: tropical Viterbi cost after 2 steps" $
+        runCheck "Keystone: min-plus Viterbi cost after 2 steps" $
           viterbiCost 2 == [2.0, 3.0, 4.0],
-        runCheck "Keystone: tropical Viterbi cost after 3 steps" $
+        runCheck "Keystone: min-plus Viterbi cost after 3 steps" $
           viterbiCost 3 == [3.0, 4.0, 5.0],
         -- Bool reachability row
         runCheck "Keystone: Bool Channel observes the supplied zero-step seed" $
