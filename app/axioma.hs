@@ -92,24 +92,25 @@ reach target = runPureProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 -- | Run a finite-state stochastic Moore machine by expectation.
 --
 -- Given an enumeration of the state space, the machine, a list of inputs, a
--- query on the final state, and an initial state, return the expected query
--- value.
+-- query on the final emitted observation, and an initial state, return the
+-- expected query value. The supplied state is emitted for an empty tape;
+-- otherwise emit observes only the final post-commit state.
 --
--- For @r = Double@ this is ordinary expectation over the final state
+-- For @r = Double@ this is ordinary expectation over the final observation
 -- distribution. For @r = Tropical@ it is the min-plus cost of the cheapest
--- final state.
+-- final observation.
 expectSystem ::
   (Eq s, Semiring r) =>
   [s] ->
   MooreP (,) s (Prob Identity r) (Mono i o) ->
   [i] ->
-  (s -> r) ->
+  (o -> r) ->
   s ->
   r
 expectSystem states sys is q s0 =
-  foldl' sAdd sZero [q s `sMul` distFinal s | s <- states]
+  foldl' sAdd sZero [observe s `sMul` distFinal s | s <- states]
   where
-    Channel commitLeg _ = sys
+    Channel commitLeg emitLeg = sys
     distFinal = foldl' step initDist is
     initDist s = if s == s0 then sOne else sZero
     step dist i s' =
@@ -119,6 +120,11 @@ expectSystem states sys is q s0 =
         commitLeg
         (\((), s'') -> if s' == s'' then sOne else sZero)
         ((), (s, monoIn i))
+    observe s =
+      runPureProb
+        emitLeg
+        (\(_, (_, (o, ()))) -> q o)
+        ((), s)
 
 -- | Three-state chain for the keystone doctests.
 data S3 = S0 | S1 | S2
@@ -128,7 +134,7 @@ data S3 = S0 | S1 | S2
 --
 -- From each state, stay with probability 0.5 and move to the next state
 -- (cyclically) with probability 0.5.
-chain3Prob :: MooreP (,) S3 (Prob Identity Double) (Mono () ())
+chain3Prob :: MooreP (,) S3 (Prob Identity Double) (Mono () S3)
 chain3Prob = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
@@ -137,13 +143,13 @@ chain3Prob = Channel commitLeg emitLeg
             S1 -> [(S1, 0.5), (S2, 0.5)]
             S2 -> [(S2, 0.5), (S0, 0.5)]
        in foldl' (+) 0 [p * k (x, s') | (s', p) <- next]
-    emitLeg = embed (const ((), ((), ())))
+    emitLeg = embed (\s -> ((), (s, ())))
 
 -- | Tropical semantics: the same graph with transition costs.
 --
 -- Staying costs 1, moving costs 2. The cheapest n-step path to a state is the
 -- Viterbi value.
-chain3Tropical :: MooreP (,) S3 (Prob Identity Tropical) (Mono () ())
+chain3Tropical :: MooreP (,) S3 (Prob Identity Tropical) (Mono () S3)
 chain3Tropical = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
@@ -152,7 +158,7 @@ chain3Tropical = Channel commitLeg emitLeg
             S1 -> [(S1, Tropical 1), (S2, Tropical 2)]
             S2 -> [(S2, Tropical 1), (S0, Tropical 2)]
        in foldl' sAdd sZero [c `sMul` k (x, s') | (s', c) <- next]
-    emitLeg = embed (const ((), ((), ())))
+    emitLeg = embed (\s -> ((), (s, ())))
 
 -- | Exact occupancy probabilities for the 3-state chain after @n@ steps,
 -- starting from @S0@.
@@ -195,12 +201,22 @@ nextS S0 = S1
 nextS S1 = S2
 nextS S2 = S0
 
+-- | Discriminating machine: one commit advances the state, then emit advances
+-- the observation again. From @S0@ with one input, the internal state is @S1@
+-- while the emitted observation is @S2@. With no input, emit observes @S0@ as
+-- @S1@. The same machine specialises to pure and effectful probability arrows.
+shiftEmitSystem :: MooreP (,) S3 (Prob m r) (Mono () S3)
+shiftEmitSystem = Channel commitLeg emitLeg
+  where
+    commitLeg = embed (\(s, _) -> nextS s)
+    emitLeg = embed (\s -> ((), (nextS s, ())))
+
 -- | Boolean semantics: from each state, staying and moving are both possible.
 --
 -- This is the reachability / model-checking row:
--- @expectSystem@ with @r = Bool@ answers "is there a path from @s0@ to a state
--- satisfying @q@ in exactly @n@ steps?"
-chain3Bool :: MooreP (,) S3 (Prob Identity Bool) (Mono () ())
+-- @expectSystem@ with @r = Bool@ answers "is there a path from @s0@ to an
+-- emitted observation satisfying @q@ in exactly @n@ steps?"
+chain3Bool :: MooreP (,) S3 (Prob Identity Bool) (Mono () S3)
 chain3Bool = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
@@ -209,7 +225,7 @@ chain3Bool = Channel commitLeg emitLeg
             S1 -> [S1, S2]
             S2 -> [S2, S0]
        in foldl' sAdd sZero [k (x, s') | s' <- next]
-    emitLeg = embed (const ((), ((), ())))
+    emitLeg = embed (\s -> ((), (s, ())))
 
 -- | States reachable from @S0@ in exactly @n@ steps under the Boolean
 -- transition relation.
@@ -253,24 +269,37 @@ sampleDouble ref = do
 
 -- | Monte Carlo version of the three-state chain: sample a successor rather
 -- than enumerating the expectation.
-chain3IO :: IORef RNG -> MooreP (,) S3 (Prob IO Double) (Mono () ())
+chain3IO :: IORef RNG -> MooreP (,) S3 (Prob IO Double) (Mono () S3)
 chain3IO ref = Channel commitLeg emitLeg
   where
     commitLeg = kleisliToProb $ \k -> K $ \(x, (s, _)) -> do
       u <- sampleDouble ref
       let s' = if u < 0.5 then s else nextS s
       runK k (x, s')
-    emitLeg = kleisliToProb $ \k -> K $ \(x, _) -> runK k (x, ((), ((), ())))
+    emitLeg = embed (\s -> ((), (s, ())))
 
--- | Run one @K IO@ trajectory for @n@ steps, returning the final state.
---
--- The continuation passed to 'runProbK' returns a dummy scalar and writes the
--- sampled next state into a fresh 'IORef'; this is how we extract the state
--- from an expectation transformer.
-runTrajectoryIO :: MooreP (,) S3 (Prob IO Double) (Mono () ()) -> Int -> S3 -> IO S3
-runTrajectoryIO sys = go
+-- | Effectful form of 'shiftEmitSystem'. The emission count distinguishes a
+-- final-only observation from a runner that emits and discards at every step.
+countingShiftEmitIO :: IORef Int -> MooreP (,) S3 (Prob IO Double) (Mono () S3)
+countingShiftEmitIO emissions = Channel commitLeg emitLeg
   where
-    Channel commitLeg _ = sys
+    commitLeg = embed (\(s, _) -> nextS s)
+    emitLeg = kleisliToProb $ \k -> K $ \(x, s) -> do
+      modifyIORef' emissions (+ 1)
+      runK k (x, ((), (nextS s, ())))
+
+-- | Run one @K IO@ trajectory for @n@ steps, returning the final emitted
+-- observation. Commit-produced states feed later commits in tape order; emit
+-- observes only the final state, or the supplied state when @n = 0@.
+--
+-- The continuations passed to 'runProbK' return a dummy scalar and write the
+-- sampled state or observation into a fresh 'IORef'; this is how we extract
+-- values from an expectation transformer. This tape fold is distinct from a
+-- one-step client that composes commit and emit directly.
+runTrajectoryIO :: MooreP (,) s (Prob IO Double) (Mono () o) -> Int -> s -> IO o
+runTrajectoryIO sys n s0 = go n s0 >>= observe
+  where
+    Channel commitLeg emitLeg = sys
     go 0 s = pure s
     go m s = step s >>= go (m - 1)
     step s = do
@@ -278,10 +307,17 @@ runTrajectoryIO sys = go
       let cont = K $ \(_, s') -> writeIORef nextRef s' >> pure 0
       _ <- runK (runProbK commitLeg cont) ((), (s, monoIn ()))
       readIORef nextRef
+    observe s = do
+      outputRef <- newIORef Nothing
+      let cont = K $ \(_, (_, (o, ()))) -> writeIORef outputRef (Just o) >> pure 0
+      _ <- runK (runProbK emitLeg cont) ((), s)
+      readIORef outputRef >>= \case
+        Just o -> pure o
+        Nothing -> error "runTrajectoryIO: emitLeg produced no observation"
 
 -- | Empirical occupancy probabilities after @nSteps@, estimated from
 -- @nTrials@ trajectories starting at @s0@.
-mcOccupancy :: MooreP (,) S3 (Prob IO Double) (Mono () ()) -> Int -> Int -> S3 -> IO [Double]
+mcOccupancy :: MooreP (,) S3 (Prob IO Double) (Mono () S3) -> Int -> Int -> S3 -> IO [Double]
 mcOccupancy sys nTrials nSteps s0 = do
   counts <- newIORef (0 :: Int, 0, 0)
   let trial = do
@@ -429,11 +465,42 @@ main = do
           reachable 1 == [S0, S1],
         runCheck "Keystone: reachability after 2 steps" $
           reachable 2 == [S0, S1, S2],
+        -- Emit-observing fold: S0 commits to S1, then emits S2
+        runCheck "Keystone: pure runner observes emit (positive witness)" $
+          expectSystem [S0, S1, S2] shiftEmitSystem [()] (== S2) S0,
+        runCheck "Keystone: pure runner rejects the bypassed state (negative witness)" $
+          not (expectSystem [S0, S1, S2] shiftEmitSystem [()] (== S1) S0),
+        runCheck "Keystone: pure empty tape emits the supplied state" $
+          expectSystem [S0, S1, S2] shiftEmitSystem [] (== S1) S0,
         -- K IO Monte Carlo row
         runCheckIO "Prob Kleisli old/new maps roundtrip at a non-unit channel" kleisliNonUnitRoundTrip,
         runCheckIO "Keystone: K IO Channel returns the supplied zero-step seed" $ do
           ref <- newIORef (RNG 0)
           runTrajectoryIO (chain3IO ref) 0 S0 >>= pure . (== S0),
+        runCheckIO "Keystone: sampled runner observes emit once (positive witness)" $ do
+          emissions <- newIORef 0
+          observed <- runTrajectoryIO (countingShiftEmitIO emissions) 2 S0
+          count <- readIORef emissions
+          pure $ observed == S0 && count == 1,
+        runCheckIO "Keystone: sampled runner rejects the bypassed state (negative witness)" $ do
+          emissions <- newIORef 0
+          observed <- runTrajectoryIO (countingShiftEmitIO emissions) 2 S0
+          count <- readIORef emissions
+          pure $ observed /= S2 && count == 1,
+        runCheckIO "Keystone: sampled empty tape emits the supplied state" $ do
+          emissions <- newIORef 0
+          observed <- runTrajectoryIO (countingShiftEmitIO emissions) 0 S0
+          count <- readIORef emissions
+          pure $ observed == S1 && count == 1,
+        runCheckIO "Keystone: deterministic trajectory prefixes and RNG are preserved" $ do
+          outcomes <-
+            mapM
+              (\n -> newIORef (RNG 0) >>= \ref -> runTrajectoryIO (chain3IO ref) n S0)
+              [0 .. 8]
+          ref <- newIORef (RNG 0)
+          _ <- runTrajectoryIO (chain3IO ref) 8 S0
+          finalRNG <- readIORef ref
+          pure $ outcomes == [S0, S0, S1, S1, S2, S2, S0, S0, S1] && rngState finalRNG == 1293799192,
         runCheckIO "Keystone: Monte Carlo occupancy after 2 steps" $ do
           ref <- newIORef (RNG 0)
           [p0, p1, p2] <- mcOccupancy (chain3IO ref) 10000 2 S0
