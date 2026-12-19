@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE TupleSections #-}
 
 -- | Probability oracles for the double-dual arrow.
 --
@@ -11,7 +12,7 @@ module Main where
 import Circuit.Axioma.Test (approx, runCheck, runCheckIO)
 import Circuit.Category (K (..), id, (.))
 import Circuit.Channel (Channel (..))
-import Circuit.Poly (Mono, MooreP, monoIn)
+import Circuit.Poly (Mono, MooreP)
 import Circuit.Prob
   ( Prob,
     PureProb,
@@ -121,11 +122,11 @@ expectSystem states sys is q s0 =
       runPureProb
         commitLeg
         (\((), s'') -> if s' == s'' then one else zero)
-        ((), (s, monoIn i))
+        ((), (s, i))
     observe s =
       runPureProb
         emitLeg
-        (\(_, (_, (o, ()))) -> q o)
+        (\(_, (_, o)) -> q o)
         ((), s)
 
 -- | Three-state chain for the keystone doctests.
@@ -145,7 +146,7 @@ chain3Prob = Channel commitLeg emitLeg
             S1 -> [(S1, 0.5), (S2, 0.5)]
             S2 -> [(S2, 0.5), (S0, 0.5)]
        in foldl' (+) 0 [p * k (x, s') | (s', p) <- next]
-    emitLeg = embed (\s -> ((), (s, ())))
+    emitLeg = embed ((),)
 
 -- | Min-plus semantics: the same graph with transition costs.
 --
@@ -160,7 +161,7 @@ chain3MinPlus = Channel commitLeg emitLeg
             S1 -> [(S1, MinPlus 1), (S2, MinPlus 2)]
             S2 -> [(S2, MinPlus 1), (S0, MinPlus 2)]
        in foldl' (+) zero [c * k (x, s') | (s', c) <- next]
-    emitLeg = embed (\s -> ((), (s, ())))
+    emitLeg = embed ((),)
 
 -- | Exact occupancy probabilities for the 3-state chain after @n@ steps,
 -- starting from @S0@.
@@ -211,7 +212,7 @@ shiftEmitSystem :: MooreP (,) S3 (Prob m r) (Mono () S3)
 shiftEmitSystem = Channel commitLeg emitLeg
   where
     commitLeg = embed (\(s, _) -> nextS s)
-    emitLeg = embed (\s -> ((), (nextS s, ())))
+    emitLeg = embed (\s -> ((), nextS s))
 
 -- | Boolean semantics: from each state, staying and moving are both possible.
 --
@@ -227,7 +228,7 @@ chain3Bool = Channel commitLeg emitLeg
             S1 -> [S1, S2]
             S2 -> [S2, S0]
        in foldl' (+) zero [k (x, s') | s' <- next]
-    emitLeg = embed (\s -> ((), (s, ())))
+    emitLeg = embed ((),)
 
 -- | States reachable from @S0@ in exactly @n@ steps under the Boolean
 -- transition relation.
@@ -278,7 +279,7 @@ chain3IO ref = Channel commitLeg emitLeg
       u <- sampleDouble ref
       let s' = if u < 0.5 then s else nextS s
       runK k (x, s')
-    emitLeg = embed (\s -> ((), (s, ())))
+    emitLeg = embed ((),)
 
 -- | Effectful form of 'shiftEmitSystem'. The emission count distinguishes a
 -- final-only observation from a runner that emits and discards at every step.
@@ -288,7 +289,7 @@ countingShiftEmitIO emissions = Channel commitLeg emitLeg
     commitLeg = embed (\(s, _) -> nextS s)
     emitLeg = kleisliToProb $ \k -> K $ \(x, s) -> do
       modifyIORef' emissions (+ 1)
-      runK k (x, ((), (nextS s, ())))
+      runK k (x, ((), nextS s))
 
 -- | Run one @K IO@ trajectory for @n@ steps, returning the final emitted
 -- observation. Commit-produced states feed later commits in tape order; emit
@@ -307,11 +308,11 @@ runTrajectoryIO sys n s0 = go n s0 >>= observe
     step s = do
       nextRef <- newIORef s
       let cont = K $ \(_, s') -> writeIORef nextRef s' >> pure 0
-      _ <- runK (runProbK commitLeg cont) ((), (s, monoIn ()))
+      _ <- runK (runProbK commitLeg cont) ((), (s, ()))
       readIORef nextRef
     observe s = do
       outputRef <- newIORef Nothing
-      let cont = K $ \(_, (_, (o, ()))) -> writeIORef outputRef (Just o) >> pure 0
+      let cont = K $ \(_, (_, o)) -> writeIORef outputRef (Just o) >> pure 0
       _ <- runK (runProbK emitLeg cont) ((), s)
       readIORef outputRef >>= \case
         Just o -> pure o
