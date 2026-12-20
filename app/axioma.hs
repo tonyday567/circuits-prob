@@ -11,8 +11,7 @@ module Main where
 
 import Circuit.Axioma.Test (approx, runCheck, runCheckIO)
 import Circuit.Category (K (..), id, (.))
-import Circuit.Channel (Channel (..))
-import Circuit.Poly (Mono, MooreP)
+import Circuit.Channel (Channel (..), Moore)
 import Circuit.Prob
   ( Prob,
     PureProb,
@@ -82,7 +81,7 @@ reach :: Int -> Bool
 reach target = runPureProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 
 -- ---------------------------------------------------------------------------
--- Keystone: MooreP (,) s (Prob Identity r) (Mono i o)
+-- Keystone: Moore (,) s (Prob Identity r) i o
 --
 -- The stochastic Moore machine, stepped by expectation. The scalar @r@ selects
 -- the semantics: @Double@ for probability, @MinPlus Double@ for min-plus /
@@ -105,7 +104,7 @@ reach target = runPureProb (traceE walkBody) (\((), s) -> s == target) ((), 0)
 expectSystem ::
   (Eq s, Additive r, Multiplicative r) =>
   [s] ->
-  MooreP (,) s (Prob Identity r) (Mono i o) ->
+  Moore (,) s (Prob Identity r) i o ->
   [i] ->
   (o -> r) ->
   s ->
@@ -137,7 +136,7 @@ data S3 = S0 | S1 | S2
 --
 -- From each state, stay with probability 0.5 and move to the next state
 -- (cyclically) with probability 0.5.
-chain3Prob :: MooreP (,) S3 (Prob Identity Double) (Mono () S3)
+chain3Prob :: Moore (,) S3 (Prob Identity Double) () S3
 chain3Prob = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
@@ -152,7 +151,7 @@ chain3Prob = Channel commitLeg emitLeg
 --
 -- Staying costs 1, moving costs 2. The cheapest n-step path to a state is the
 -- Viterbi value.
-chain3MinPlus :: MooreP (,) S3 (Prob Identity (MinPlus Double)) (Mono () S3)
+chain3MinPlus :: Moore (,) S3 (Prob Identity (MinPlus Double)) () S3
 chain3MinPlus = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
@@ -208,7 +207,7 @@ nextS S2 = S0
 -- the observation again. From @S0@ with one input, the internal state is @S1@
 -- while the emitted observation is @S2@. With no input, emit observes @S0@ as
 -- @S1@. The same machine specialises to pure and effectful probability arrows.
-shiftEmitSystem :: MooreP (,) S3 (Prob m r) (Mono () S3)
+shiftEmitSystem :: Moore (,) S3 (Prob m r) () S3
 shiftEmitSystem = Channel commitLeg emitLeg
   where
     commitLeg = embed (\(s, _) -> nextS s)
@@ -219,7 +218,7 @@ shiftEmitSystem = Channel commitLeg emitLeg
 -- This is the reachability / model-checking row:
 -- @expectSystem@ with @r = Bool@ answers "is there a path from @s0@ to an
 -- emitted observation satisfying @q@ in exactly @n@ steps?"
-chain3Bool :: MooreP (,) S3 (Prob Identity Bool) (Mono () S3)
+chain3Bool :: Moore (,) S3 (Prob Identity Bool) () S3
 chain3Bool = Channel commitLeg emitLeg
   where
     commitLeg = pureToProb $ \k (x, (s, _)) ->
@@ -272,7 +271,7 @@ sampleDouble ref = do
 
 -- | Monte Carlo version of the three-state chain: sample a successor rather
 -- than enumerating the expectation.
-chain3IO :: IORef RNG -> MooreP (,) S3 (Prob IO Double) (Mono () S3)
+chain3IO :: IORef RNG -> Moore (,) S3 (Prob IO Double) () S3
 chain3IO ref = Channel commitLeg emitLeg
   where
     commitLeg = kleisliToProb $ \k -> K $ \(x, (s, _)) -> do
@@ -283,7 +282,7 @@ chain3IO ref = Channel commitLeg emitLeg
 
 -- | Effectful form of 'shiftEmitSystem'. The emission count distinguishes a
 -- final-only observation from a runner that emits and discards at every step.
-countingShiftEmitIO :: IORef Int -> MooreP (,) S3 (Prob IO Double) (Mono () S3)
+countingShiftEmitIO :: IORef Int -> Moore (,) S3 (Prob IO Double) () S3
 countingShiftEmitIO emissions = Channel commitLeg emitLeg
   where
     commitLeg = embed (\(s, _) -> nextS s)
@@ -299,7 +298,7 @@ countingShiftEmitIO emissions = Channel commitLeg emitLeg
 -- sampled state or observation into a fresh 'IORef'; this is how we extract
 -- values from an expectation transformer. This tape fold is distinct from a
 -- one-step client that composes commit and emit directly.
-runTrajectoryIO :: MooreP (,) s (Prob IO Double) (Mono () o) -> Int -> s -> IO o
+runTrajectoryIO :: Moore (,) s (Prob IO Double) () o -> Int -> s -> IO o
 runTrajectoryIO sys n s0 = go n s0 >>= observe
   where
     Channel commitLeg emitLeg = sys
@@ -320,7 +319,7 @@ runTrajectoryIO sys n s0 = go n s0 >>= observe
 
 -- | Empirical occupancy probabilities after @nSteps@, estimated from
 -- @nTrials@ trajectories starting at @s0@.
-mcOccupancy :: MooreP (,) S3 (Prob IO Double) (Mono () S3) -> Int -> Int -> S3 -> IO [Double]
+mcOccupancy :: Moore (,) S3 (Prob IO Double) () S3 -> Int -> Int -> S3 -> IO [Double]
 mcOccupancy sys nTrials nSteps s0 = do
   counts <- newIORef (0 :: Int, 0, 0)
   let trial = do
@@ -444,7 +443,7 @@ main = do
            in approx (e 60) 2.0 && e 5 < e 20 && e 20 < e 60,
         runCheck "Prob Bool trace reachability via lazy (||)" $
           reach 2,
-        -- Keystone: MooreP (,) (Prob Identity r) s (Mono i o)
+        -- Keystone: Moore (,) (Prob Identity r) s i o
         runCheck "Keystone: pure probability Channel observes the supplied zero-step seed" $
           occupancyProb 0 == [1.0, 0.0, 0.0],
         runCheck "Keystone: exact occupancy after 2 steps" $
