@@ -32,7 +32,7 @@ module Circuit.Markov
   )
 where
 
-import Circuit.Bimonoid (Copy, Discard, copy, discard)
+import Circuit.Bimonoid (Copy (..), Discard (..))
 import Circuit.Category (Category (..))
 import Circuit.Tensor (SemiTensor (..), Tensor)
 import Prelude hiding (id, (.))
@@ -47,11 +47,11 @@ import Prelude hiding (id, (.))
 -- /separator/ — a set of continuations and inputs — is the usual way to
 -- produce this predicate for such bases.
 copyNatural ::
-  (Tensor (,) arr, Copy arr a, Copy arr b) =>
+  (Tensor (,) arr, Copy (,) arr a, Copy (,) arr b) =>
   (arr a (b, b) -> arr a (b, b) -> Bool) ->
   arr a b ->
   Bool
-copyNatural eq f = eq (copy . f) (tensor f f . copy)
+copyNatural eq f = eq (copy @(,) . f) (tensor f f . copy @(,))
 {-# INLINE copyNatural #-}
 
 -- | Test whether @f@ is a homomorphism from the discard comonoid on @a@ to
@@ -62,21 +62,21 @@ copyNatural eq f = eq (copy . f) (tensor f f . copy)
 -- The equality predicate is supplied by the caller for the same reason as
 -- 'copyNatural'.
 discardNatural ::
-  (Category arr, Discard arr a, Discard arr b) =>
+  (Category arr, Discard (,) arr a, Discard (,) arr b) =>
   (arr a () -> arr a () -> Bool) ->
   arr a b ->
   Bool
-discardNatural eq f = eq (discard . f) discard
+discardNatural eq f = eq (discard @(,) . f) (discard @(,))
 {-# INLINE discardNatural #-}
 
 -- | A map is deterministic precisely when it is both copy-natural and
 -- discard-natural: it preserves the full cartesian comonoid.
 deterministic ::
   ( Tensor (,) arr,
-    Copy arr a,
-    Copy arr b,
-    Discard arr a,
-    Discard arr b
+    Copy (,) arr a,
+    Copy (,) arr b,
+    Discard (,) arr a,
+    Discard (,) arr b
   ) =>
   (arr a (b, b) -> arr a (b, b) -> Bool) ->
   (arr a () -> arr a () -> Bool) ->

@@ -16,7 +16,7 @@ import Circuit.Axioma.Test
     pairDoubleFns,
     runCheck,
   )
-import Circuit.Bimonoid (Copy, Discard, copy, discard)
+import Circuit.Bimonoid (Copy (..), Discard (..))
 import Circuit.Category (id, (.), (.>))
 import Circuit.Markov (copyNatural, deterministic, discardNatural)
 import Circuit.Prob (PureProb, choiceBy, copyP, discardP, embed, fromWeighted, parFG, parGF, runPureProb, score)
@@ -157,12 +157,12 @@ finRelEmpty = FinRel 1 1 []
 finRelCopyNatural :: FinRel N1 N1 -> Bool
 finRelCopyNatural f = copy1 `compFinRel` f == parFinRel f f `compFinRel` copy1
   where
-    copy1 = copy :: FinRel N1 (N1, N1)
+    copy1 = copy @(,) :: FinRel N1 (N1, N1)
 
 finRelDiscardNatural :: FinRel N1 N1 -> Bool
 finRelDiscardNatural f = discard1 `compFinRel` f == discard1
   where
-    discard1 = discard :: FinRel N1 ()
+    discard1 = discard @(,) :: FinRel N1 ()
 
 finRelDeterministic :: FinRel N1 N1 -> Bool
 finRelDeterministic f = finRelCopyNatural f && finRelDiscardNatural f
