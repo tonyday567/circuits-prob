@@ -54,6 +54,9 @@ executable circuits-prob-axioma
   default-language: GHC2024
   hs-source-dirs: app
   main-is: axioma.hs
+  other-modules:
+    Support
+
   build-depends:
     base >=4.20 && <5,
     circuits >=0.3 && <0.4,
@@ -67,6 +70,7 @@ executable circuits-prob-axioma-pipeline
   main-is: axioma-pipeline.hs
   other-modules:
     ProbOracles
+    Support
 
   build-depends:
     base >=4.20 && <5,

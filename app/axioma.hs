@@ -9,7 +9,6 @@
 -- semantics.
 module Main where
 
-import Circuit.Axioma.Test (approx, runCheck, runCheckIO)
 import Circuit.Category (K (..), id, (.))
 import Circuit.Channel (Channel (..), Moore)
 import Circuit.Prob
@@ -39,6 +38,7 @@ import Data.List (foldl', replicate)
 import NumHask (MinPlus (..))
 import NumHask.Algebra.Additive (Additive (..))
 import NumHask.Algebra.Multiplicative (Multiplicative (..))
+import Support (approx, runCheck, runCheckIO)
 import Prelude hiding (id, (*), (+), (.))
 import Prelude qualified as Pre
 

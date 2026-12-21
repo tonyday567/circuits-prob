@@ -9,13 +9,6 @@
 -- Split off from 'axioma.hs' because that file had become unwieldy.
 module Main where
 
-import Circuit.Axioma.Test
-  ( allBoolFns,
-    approx,
-    pairBoolFns,
-    pairDoubleFns,
-    runCheck,
-  )
 import Circuit.Bimonoid (Copy (..), Discard (..))
 import Circuit.Category (id, (.), (.>))
 import Circuit.Markov (copyNatural, deterministic, discardNatural)
@@ -28,6 +21,13 @@ import ProbOracles
     probDiscardSep,
     probEqDoubleOver,
     probEqOver,
+  )
+import Support
+  ( allBoolFns,
+    approx,
+    pairBoolFns,
+    pairDoubleFns,
+    runCheck,
   )
 import Prelude hiding (curry, id, uncurry, (.))
 

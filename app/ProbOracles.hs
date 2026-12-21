@@ -11,8 +11,8 @@ module ProbOracles
   )
 where
 
-import Circuit.Axioma.Test (approx, pairBoolFns, pairDoubleFns)
 import Circuit.Prob (PureProb, probToPure)
+import Support (approx, pairBoolFns, pairDoubleFns)
 import Prelude hiding (curry, id, uncurry, (.))
 
 -- | Equality oracle for @PureProb r a b@ using a supplied input set and
