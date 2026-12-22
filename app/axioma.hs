@@ -1,5 +1,4 @@
 {-# LANGUAGE DataKinds #-}
-{-# LANGUAGE TupleSections #-}
 
 -- | Probability oracles for the double-dual arrow.
 --
@@ -145,7 +144,7 @@ chain3Prob = Channel commitLeg emitLeg
             S1 -> [(S1, 0.5), (S2, 0.5)]
             S2 -> [(S2, 0.5), (S0, 0.5)]
        in foldl' (+) 0 [p * k (x, s') | (s', p) <- next]
-    emitLeg = embed ((),)
+    emitLeg = embed (\s -> (s, s))
 
 -- | Min-plus semantics: the same graph with transition costs.
 --
@@ -160,7 +159,7 @@ chain3MinPlus = Channel commitLeg emitLeg
             S1 -> [(S1, MinPlus 1), (S2, MinPlus 2)]
             S2 -> [(S2, MinPlus 1), (S0, MinPlus 2)]
        in foldl' (+) zero [c * k (x, s') | (s', c) <- next]
-    emitLeg = embed ((),)
+    emitLeg = embed (\s -> (s, s))
 
 -- | Exact occupancy probabilities for the 3-state chain after @n@ steps,
 -- starting from @S0@.
@@ -211,7 +210,7 @@ shiftEmitSystem :: Moore (,) S3 (Prob m r) () S3
 shiftEmitSystem = Channel commitLeg emitLeg
   where
     commitLeg = embed (\(s, _) -> nextS s)
-    emitLeg = embed (\s -> ((), nextS s))
+    emitLeg = embed (\s -> (s, nextS s))
 
 -- | Boolean semantics: from each state, staying and moving are both possible.
 --
@@ -227,7 +226,7 @@ chain3Bool = Channel commitLeg emitLeg
             S1 -> [S1, S2]
             S2 -> [S2, S0]
        in foldl' (+) zero [k (x, s') | s' <- next]
-    emitLeg = embed ((),)
+    emitLeg = embed (\s -> (s, s))
 
 -- | States reachable from @S0@ in exactly @n@ steps under the Boolean
 -- transition relation.
@@ -278,7 +277,7 @@ chain3IO ref = Channel commitLeg emitLeg
       u <- sampleDouble ref
       let s' = if u < 0.5 then s else nextS s
       runK k (x, s')
-    emitLeg = embed ((),)
+    emitLeg = embed (\s -> (s, s))
 
 -- | Effectful form of 'shiftEmitSystem'. The emission count distinguishes a
 -- final-only observation from a runner that emits and discards at every step.
@@ -288,7 +287,7 @@ countingShiftEmitIO emissions = Channel commitLeg emitLeg
     commitLeg = embed (\(s, _) -> nextS s)
     emitLeg = kleisliToProb $ \k -> K $ \(x, s) -> do
       modifyIORef' emissions (+ 1)
-      runK k (x, ((), nextS s))
+      runK k (x, (s, nextS s))
 
 -- | Run one @K IO@ trajectory for @n@ steps, returning the final emitted
 -- observation. Commit-produced states feed later commits in tape order; emit
