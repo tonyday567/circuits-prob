@@ -72,7 +72,7 @@ where
 import Circuit.Category (Category (..), K (..))
 import Circuit.Channel (Step (..))
 import Circuit.Tensor (Unit, Unital (..))
-import Circuit.Traced (Assoc (..), OuterSwap (..), Strength (..), Trace (..))
+import Circuit.Trace (Assoc (..), OuterSwap (..), Strength (..), Trace (..))
 import Data.Functor.Identity (Identity (..))
 import NumHask.Algebra.Additive (Additive (..))
 import NumHask.Algebra.Multiplicative (Multiplicative (..))
